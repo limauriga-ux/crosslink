@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { BarChart3, Eye, EyeOff, Globe2, MapPin, Power, RefreshCw, Server, SlidersHorizontal, Zap } from '@lucide/vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
+import { loadOpenVPNLogin, openOpenVPNWebAuth, openVPNWebAuthURL } from '../openvpnLogin'
 import { useAppStore } from '../stores/app'
 import type { IPInfoResult, ProxyGroupResult, VPNNode } from '../types'
 
@@ -487,16 +488,50 @@ async function toggleOpenVPN(enabled: boolean) {
       emit('open-openvpn')
       return
     }
-    if (profile.requires_credentials) {
-      message.info('OpenVPN 需要认证，已打开 OpenVPN 页面')
+    const saved = loadOpenVPNLogin()
+    if (profile.requires_credentials && !saved) {
+      message.info('请先在 OpenVPN 页面输入一次账号密码')
       emit('open-openvpn')
       return
     }
-    const response = await api.connectOpenVPN('', '')
-    if (!response.ok) message.error(response.error || 'OpenVPN 连接失败')
-    await store.refreshOpenVPNStatus()
+    const response = await api.connectOpenVPN(saved?.username ?? '', saved?.password ?? '')
+    store.openVPNStatus = response
+    if (!response.ok) {
+      message.error(response.error || 'OpenVPN 连接失败')
+      return
+    }
+    await waitForOpenVPNWebAuth()
+    if (openVPNWebAuthURL(store.openVPNStatus?.challenge)) {
+      message.info('需要网页认证，请点击「打开网页认证」')
+    }
   } finally {
     openVPNBusy.value = false
+  }
+}
+
+const openVPNAuthBusy = ref(false)
+const canOpenWebAuth = computed(() => openVPNWebAuthURL(store.openVPNStatus?.challenge) !== '')
+
+async function waitForOpenVPNWebAuth() {
+  const deadline = Date.now() + 6000
+  while (Date.now() < deadline) {
+    if (openVPNWebAuthURL(store.openVPNStatus?.challenge)) return
+    const state = store.openVPNStatus?.state
+    if (state === 'connected' || state === 'error' || state === 'disconnected') return
+    await new Promise(resolve => window.setTimeout(resolve, 400))
+    await store.refreshOpenVPNStatus()
+  }
+}
+
+async function openWebAuth() {
+  if (!store.openVPNStatus) return
+  openVPNAuthBusy.value = true
+  try {
+    await openOpenVPNWebAuth(store.openVPNStatus)
+  } catch (caught) {
+    message.error(caught instanceof Error ? caught.message : '打开网页认证失败')
+  } finally {
+    openVPNAuthBusy.value = false
   }
 }
 // Single mixed-port address used for all three proxy env vars.
@@ -693,7 +728,8 @@ const diagRows = computed(() => {
         <div class="switch-tile" :class="{ on: openVPNOn }">
           <div class="option-text">
             <span class="option-title">OpenVPN</span>
-            <span class="option-desc">{{ store.openVPNStatus?.profile_name || '未导入时打开配置页' }}</span>
+            <span class="option-desc">{{ canOpenWebAuth ? '等待网页认证' : (store.openVPNStatus?.profile_name || '未导入时打开配置页') }}</span>
+            <n-button v-if="canOpenWebAuth" size="tiny" type="primary" class="web-auth-button" :loading="openVPNAuthBusy" @click="openWebAuth">打开网页认证</n-button>
           </div>
           <n-switch :value="openVPNOn" :loading="openVPNBusy" @update:value="toggleOpenVPN" />
         </div>
@@ -998,6 +1034,11 @@ const diagRows = computed(() => {
 .switch-tile.on {
   border-color: var(--ec-primary);
   background: var(--ec-primary-soft);
+}
+
+.web-auth-button {
+  margin-top: 8px;
+  align-self: flex-start;
 }
 
 .card {

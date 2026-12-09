@@ -8,7 +8,7 @@ CrossLink 是 macOS Apple Silicon 上的统一网络客户端。它只用一个 
 
 国内域名和中国 IP 默认直连。没有命中企业规则、OpenVPN 规则或显式代理规则的海外流量，才走公网代理。
 
-最新版本：[v0.3.1](https://github.com/limauriga-ux/crosslink/releases/tag/v0.3.1)
+最新版本：[v0.4.0](https://github.com/limauriga-ux/crosslink/releases/tag/v0.4.0)
 
 | 项目 | 要求 |
 |---|---|
@@ -19,7 +19,7 @@ CrossLink 是 macOS Apple Silicon 上的统一网络客户端。它只用一个 
 安装包 SHA-256：
 
 ```text
-eb91d3f6915e7d77678c6daf351520661d85da68b5174dfb3d5c1ef90baeae39  CrossLink-v0.3.1-darwin-arm64.dmg
+533bf6e85b24edf9e5b5692b6d0b3341d4593d3b154dfe04868b3a759b07f905  CrossLink-v0.4.0-darwin-arm64.dmg
 ```
 
 CrossLink 只适用于组织明确允许使用第三方客户端的 CorpLink 环境。它不实现、也不绕过官方客户端的终端合规、设备姿态、EDR 或动态准入。
@@ -104,7 +104,7 @@ OpenVPN 是同一个 sing-box 核心里的客户端端点，不会创建第二�
 
 OpenVPN 只能接管 Profile 里显式声明的私有路由和企业域名。`0.0.0.0/0` 和公网 CIDR 会被丢弃，服务器临时推送的路由也不能让它接管公网。与 CorpLink 重叠的企业网段和域名，由 OpenVPN 接管。
 
-用户名、密码和一次性验证码只留在当前连接的内存里，不写入配置文件。
+勾选「记住账号密码」后，固定的用户名和密码保存在这台 Mac 的本机存储中，不写入 `config.json`。一次性验证码不保存。概览开关不会自动打开网页；出现认证请求后，点击「打开网页认证」。
 
 ## 数据与服务
 

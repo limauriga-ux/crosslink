@@ -190,6 +190,7 @@ function startPolling() {
   statusTimer = window.setInterval(async () => {
     try {
       await store.refreshVPNStatus()
+      await store.refreshOpenVPNStatus()
       await store.refresh()
     } catch { /* ignore */ }
   }, 5000)

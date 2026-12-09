@@ -4,6 +4,7 @@ import { BriefcaseBusiness, ExternalLink, FileKey2, FileLock2, FileText, Refresh
 import { Browser, Dialogs } from '@wailsio/runtime'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
+import { clearOpenVPNLogin, loadOpenVPNLogin, saveOpenVPNLogin } from '../openvpnLogin'
 import { useAppStore } from '../stores/app'
 import type { OpenVPNProfileResult, OpenVPNStatusResult } from '../types'
 
@@ -21,6 +22,7 @@ const pkcs12Password = ref('')
 const legacyBFCompat = ref(false)
 const username = ref('')
 const password = ref('')
+const rememberLogin = ref(true)
 const challengeUsername = ref('')
 const challengePassword = ref('')
 const challengeSecret = ref('')
@@ -129,6 +131,12 @@ watch(
 )
 
 onMounted(async () => {
+  const saved = loadOpenVPNLogin()
+  if (saved) {
+    username.value = saved.username
+    password.value = saved.password
+    rememberLogin.value = true
+  }
   await Promise.all([loadProfile(), refreshStatus()])
   statusTimer = window.setInterval(refreshStatus, 2000)
   clockTimer = window.setInterval(() => { clock.value = Date.now() }, 1000)
@@ -253,14 +261,18 @@ async function connect() {
     const response = await api.connectOpenVPN(username.value.trim(), password.value)
     store.openVPNStatus = response
     if (!response.ok) throw new Error(response.error || 'OpenVPN 连接失败')
+    if (rememberLogin.value && username.value.trim() && password.value) {
+      saveOpenVPNLogin({ username: username.value.trim(), password: password.value })
+    } else {
+      clearOpenVPNLogin()
+    }
     if (response.state === 'connected') message.success('OpenVPN 已连接')
-    else if (response.state === 'auth-pending') message.info('请完成 OpenVPN 额外认证')
+    else if (response.state === 'auth-pending') message.info('请完成网页认证')
     else message.info('OpenVPN 正在连接')
-    if (response.state !== 'error') username.value = ''
   } catch (error) {
     message.error(errorText(error))
   } finally {
-    password.value = ''
+    if (!rememberLogin.value) password.value = ''
     connectionBusy.value = false
   }
 }
@@ -425,11 +437,12 @@ function errorText(error: unknown): string {
         <template v-else>
           <n-form label-placement="top">
             <n-form-item v-if="profile?.requires_credentials" label="用户名">
-              <n-input v-model:value="username" autocomplete="off" placeholder="仅用于本次 daemon 会话" :disabled="connectionBusy" />
+              <n-input v-model:value="username" autocomplete="username" placeholder="可在本机记住" :disabled="connectionBusy" />
             </n-form-item>
             <n-form-item v-if="profile?.requires_credentials" label="密码">
-              <n-input v-model:value="password" type="password" show-password-on="click" autocomplete="new-password" placeholder="不会写入 config.json 或日志" :disabled="connectionBusy" @keyup.enter="connect" />
+              <n-input v-model:value="password" type="password" show-password-on="click" autocomplete="current-password" placeholder="只保存在这台 Mac，不写入 config.json" :disabled="connectionBusy" @keyup.enter="connect" />
             </n-form-item>
+            <n-checkbox v-if="profile?.requires_credentials" v-model:checked="rememberLogin" class="remember-login">记住账号密码</n-checkbox>
             <n-button type="primary" block :disabled="!profile?.exists" :loading="connectionBusy" @click="connect">
               <template #icon><ShieldCheck :size="16" /></template>
               连接 OpenVPN

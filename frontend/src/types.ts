@@ -6,7 +6,7 @@ export interface ConfigDocument {
   direct_outbound: { interface: string }
   corplink: { company_name: string; insecure_skip_verify: boolean; debug_http_body: boolean }
   openvpn: { profile: string }
-  core: { profile: string; rules: string; rule_set_dir: string; state_file: string; domestic_direct: boolean; tun_enabled: boolean; mixed_port: number; log_level: string }
+  core: { profile: string; rules: string; rule_set_dir: string; state_file: string; domestic_direct: boolean; public_proxy_enabled: boolean; tun_enabled: boolean; mixed_port: number; log_level: string }
   log: { level: string; file: string; max_size: string; max_age: number }
 }
 
@@ -233,12 +233,17 @@ export interface VPNStatusResult {
   // Diagnostics mirrored from the daemon (see daemonipc.VPNStatusDTO).
   daemon_version?: string
   core_running?: boolean
+  core_start_error?: string
   tun_enabled?: boolean
   proxy_available?: boolean
   public_proxy_enabled?: boolean
-  public_default?: string
+  public_proxy_switch?: boolean
   public_selected?: string
   public_selected_type?: string
+	public_selected_health_known?: boolean
+	public_selected_healthy?: boolean
+	public_selected_error?: string
+	dns_egress_outbounds?: string[]
   public_chain?: string[]
   system_tun_interface?: string
   external_tuns?: string[]

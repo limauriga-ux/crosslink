@@ -36,10 +36,11 @@ watchEffect(() => {
   store.config.corplink.insecure_skip_verify ??= false
   store.config.corplink.debug_http_body ??= false
 	store.config.openvpn ||= { profile: '~/.crosslink/openvpn/profile.json' }
-  store.config.core ||= { profile: '~/.crosslink/proxy.json', rules: '~/.crosslink/rules.json', rule_set_dir: '~/.crosslink/rulesets', state_file: '~/.crosslink/proxy-state.json', domestic_direct: true, tun_enabled: true, mixed_port: 7890, log_level: 'info' }
+  store.config.core ||= { profile: '~/.crosslink/proxy.json', rules: '~/.crosslink/rules.json', rule_set_dir: '~/.crosslink/rulesets', state_file: '~/.crosslink/proxy-state.json', domestic_direct: true, public_proxy_enabled: true, tun_enabled: true, mixed_port: 7890, log_level: 'info' }
 	store.config.core.rules ||= '~/.crosslink/rules.json'
 	store.config.core.rule_set_dir ||= '~/.crosslink/rulesets'
 	store.config.core.domestic_direct ??= true
+	store.config.core.public_proxy_enabled ??= true
 })
 
 function addDNS() {

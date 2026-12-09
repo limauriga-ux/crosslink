@@ -25,8 +25,8 @@ func TestDefaultConfigUsesSecureUnifiedCore(t *testing.T) {
 	if cfg.Core.Rules != "~/.crosslink/rules.json" {
 		t.Fatalf("rules path = %q", cfg.Core.Rules)
 	}
-	if !cfg.Core.DomesticDirect || cfg.Core.RuleSetDir != "~/.crosslink/rulesets" {
-		t.Fatalf("domestic rules default = enabled:%v dir:%q", cfg.Core.DomesticDirect, cfg.Core.RuleSetDir)
+	if !cfg.Core.DomesticDirect || !cfg.Core.PublicProxyEnabled || cfg.Core.RuleSetDir != "~/.crosslink/rulesets" {
+		t.Fatalf("domestic rules default = enabled:%v public:%v dir:%q", cfg.Core.DomesticDirect, cfg.Core.PublicProxyEnabled, cfg.Core.RuleSetDir)
 	}
 	if len(cfg.DNS.Upstream) == 0 {
 		t.Fatal("public DoH defaults are empty")
@@ -46,7 +46,7 @@ func TestPartialConfigMergesIntoDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Core.MixedPort != 1080 || !cfg.Core.TUNEnabled {
+	if cfg.Core.MixedPort != 1080 || !cfg.Core.TUNEnabled || !cfg.Core.PublicProxyEnabled {
 		t.Fatalf("core = %+v", cfg.Core)
 	}
 	if cfg.Corplink.CompanyName != "acme" || cfg.Corplink.InsecureSkipVerify {

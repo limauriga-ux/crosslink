@@ -88,30 +88,61 @@ func TestRuntimeSplitModeIgnoresPublicCDNRoutesAndPublicSuffixes(t *testing.T) {
 	}
 }
 
+func TestRuntimeCorporateDomainScopeRejectsPublicClaims(t *testing.T) {
+	runtime := NewRuntime()
+	runtime.SetCorporateDomainScope(
+		[]string{"login.corp.example"},
+		[]string{".basemind.com", "com"},
+	)
+	runtime.UpdateRoutes(
+		[]string{"10.42.0.0/16"},
+		[]string{"api.basemind.com", "google.com", "youtube.com", "com"},
+		nil,
+		false,
+	)
+
+	if !runtime.MatchDomain("git.basemind.com") || !runtime.MatchDomain("login.corp.example") {
+		t.Fatal("explicit corporate domain ownership was not retained")
+	}
+	if runtime.MatchDomain("child.login.corp.example") {
+		t.Fatal("exact corporate domain rule widened to its subdomains")
+	}
+	if runtime.MatchDomain("google.com") || runtime.MatchDomain("www.youtube.com") {
+		t.Fatal("server-pushed public domain escaped explicit corporate scope")
+	}
+	if !runtime.MatchAddress(netip.MustParseAddr("10.42.8.9")) {
+		t.Fatal("corporate domain scope filtered a private split route")
+	}
+	stats := runtime.PolicyStats()
+	if stats.EffectiveRoutes != 1 || stats.EffectiveDomains != 2 || stats.IgnoredPublicSuffixes != 3 {
+		t.Fatalf("policy stats = %+v", stats)
+	}
+}
+
 func TestRuntimePublicAuthScopeIsSuffixBoundedAndAdvancesEnvironment(t *testing.T) {
 	runtime := NewRuntime()
-	runtime.UpdateRoutes(nil, []string{"corp.example"}, nil, false)
+	runtime.UpdateRoutes(nil, []string{"zyql.com"}, nil, false)
 	before := runtime.DNSEnvironment()
-	if !runtime.SetPublicAuthScope(" VPN.CORP.EXAMPLE. ", 0) {
+	if !runtime.SetPublicAuthScope(" OVPN.ZYQL.COM. ", 0) {
 		t.Fatal("setting a new public auth scope reported no change")
 	}
 	afterSet := runtime.DNSEnvironment()
 	if reflect.DeepEqual(before, afterSet) {
 		t.Fatalf("DNS environment did not change: %v", afterSet)
 	}
-	if !runtime.MatchPublicAuthDomain("vpn.corp.example.") || !runtime.MatchPublicAuthDomain("idp.vpn.corp.example") {
+	if !runtime.MatchPublicAuthDomain("ovpn.zyql.com.") || !runtime.MatchPublicAuthDomain("idp.ovpn.zyql.com") {
 		t.Fatal("authentication scope did not cover itself and its IdP subdomains")
 	}
-	if runtime.MatchPublicAuthDomain("api.corp.example") || runtime.MatchPublicAuthDomain("evil-vpn.corp.example") || runtime.MatchPublicAuthDomain("com") {
+	if runtime.MatchPublicAuthDomain("api.zyql.com") || runtime.MatchPublicAuthDomain("evil-ovpn.zyql.com") || runtime.MatchPublicAuthDomain("com") {
 		t.Fatal("authentication scope widened beyond the managed suffix")
 	}
-	if runtime.SetPublicAuthScope("vpn.corp.example", 0) {
+	if runtime.SetPublicAuthScope("ovpn.zyql.com", 0) {
 		t.Fatal("identical auth scope advanced policy")
 	}
 	if !reflect.DeepEqual(afterSet, runtime.DNSEnvironment()) {
 		t.Fatal("identical auth scope changed cache environment")
 	}
-	if !runtime.SetPublicAuthScope("", 0) || runtime.MatchPublicAuthDomain("vpn.corp.example") {
+	if !runtime.SetPublicAuthScope("", 0) || runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
 		t.Fatal("clearing public auth scope failed")
 	}
 	if reflect.DeepEqual(afterSet, runtime.DNSEnvironment()) {
@@ -121,13 +152,13 @@ func TestRuntimePublicAuthScopeIsSuffixBoundedAndAdvancesEnvironment(t *testing.
 
 func TestRuntimePublicAuthAddressScopeIsExact(t *testing.T) {
 	runtime := NewRuntime()
-	if !runtime.SetPublicAuthScope("192.0.2.20", 0) {
+	if !runtime.SetPublicAuthScope("139.224.48.137", 0) {
 		t.Fatal("setting an address auth scope reported no change")
 	}
-	if !runtime.MatchPublicAuthAddress(netip.MustParseAddr("192.0.2.20")) {
+	if !runtime.MatchPublicAuthAddress(netip.MustParseAddr("139.224.48.137")) {
 		t.Fatal("exact authentication address did not match")
 	}
-	if runtime.MatchPublicAuthAddress(netip.MustParseAddr("192.0.2.21")) || runtime.MatchPublicAuthDomain("192.0.2.20") {
+	if runtime.MatchPublicAuthAddress(netip.MustParseAddr("139.224.48.138")) || runtime.MatchPublicAuthDomain("139.224.48.137") {
 		t.Fatal("address authentication scope widened")
 	}
 	if runtime.MatchPublicAuthAddress(netip.Addr{}) {
@@ -137,18 +168,18 @@ func TestRuntimePublicAuthAddressScopeIsExact(t *testing.T) {
 
 func TestRuntimePublicAuthScopeExpiresWithoutStatusPoll(t *testing.T) {
 	runtime := NewRuntime()
-	runtime.UpdateRoutes(nil, []string{"corp.example"}, nil, false)
+	runtime.UpdateRoutes(nil, []string{"zyql.com"}, nil, false)
 	deadline := time.Now().Unix() + 1
-	if !runtime.SetPublicAuthScope("vpn.corp.example", deadline) {
+	if !runtime.SetPublicAuthScope("ovpn.zyql.com", deadline) {
 		t.Fatal("setting expiring public auth scope reported no change")
 	}
 	activeEnvironment := runtime.DNSEnvironment()
-	if !runtime.MatchPublicAuthDomain("vpn.corp.example") {
+	if !runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
 		t.Fatal("unexpired public auth scope did not match")
 	}
 
 	time.Sleep(time.Until(time.Unix(deadline, 0)) + 20*time.Millisecond)
-	if runtime.MatchPublicAuthDomain("vpn.corp.example") {
+	if runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
 		t.Fatal("expired public auth scope still matched without a status poll")
 	}
 	expiredEnvironment := runtime.DNSEnvironment()
@@ -159,8 +190,8 @@ func TestRuntimePublicAuthScopeExpiresWithoutStatusPoll(t *testing.T) {
 
 func TestRuntimePublicAuthDeadlineExtensionIsBounded(t *testing.T) {
 	runtime := NewRuntime()
-	runtime.UpdateRoutes(nil, []string{"corp.example"}, nil, false)
-	if !runtime.SetPublicAuthScope("corp.example", time.Now().Add(-time.Second).Unix()) {
+	runtime.UpdateRoutes(nil, []string{"zyql.com"}, nil, false)
+	if !runtime.SetPublicAuthScope("zyql.com", time.Now().Add(-time.Second).Unix()) {
 		t.Fatal("setting expired public auth scope reported no change")
 	}
 	expiredEnvironment := runtime.DNSEnvironment()
@@ -168,7 +199,7 @@ func TestRuntimePublicAuthDeadlineExtensionIsBounded(t *testing.T) {
 	if !runtime.ExtendPublicAuthDeadline(deadline) {
 		t.Fatal("extending expired public auth scope reported no change")
 	}
-	if !runtime.MatchPublicAuthDomain("sso.corp.example") || runtime.MatchPublicAuthDomain("corp.example.evil.example") {
+	if !runtime.MatchPublicAuthDomain("sso.zyql.com") || runtime.MatchPublicAuthDomain("zyql.com.evil.example") {
 		t.Fatal("extended public auth scope was inactive or broadened")
 	}
 	if reflect.DeepEqual(expiredEnvironment, runtime.DNSEnvironment()) {

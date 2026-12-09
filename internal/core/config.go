@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 
@@ -15,18 +16,24 @@ import (
 )
 
 const (
-	corpEndpointTag = "corp"
-	dnsTransportTag = "crosslink-dns"
-	directTag       = "direct"
-	mixedInboundTag = "mixed-in"
-	tunInboundTag   = "tun-in"
-	maxProfileBytes = 8 << 20
+	corpEndpointTag      = "corp"
+	dnsTransportTag      = "crosslink-dns"
+	directTag            = "direct"
+	mixedInboundTag      = "mixed-in"
+	tunInboundTag        = "tun-in"
+	maxProfileBytes      = 8 << 20
+	maxPublicDNSEgresses = 8
 )
 
 type compiledProfile struct {
-	content      []byte
-	defaultRoute string
-	outboundTags []string
+	content                 []byte
+	defaultRoute            string
+	outboundTags            []string
+	corporateExactDomains   []string
+	corporateDomainSuffixes []string
+	directExactDomains      []string
+	directDomainSuffixes    []string
+	dnsEgressOutbounds      []string
 }
 
 type openVPNRuntimeConfig struct {
@@ -71,8 +78,12 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 		endpoints = append(endpoints, withBootstrapDomainResolver(endpoint))
 		endpointTags = append(endpointTags, tag)
 	}
+	var openVPNRoutes []string
 	if openVPN != nil {
-		endpoints = append(endpoints, openVPN.profile.Endpoint(openVPN.username, openVPN.password, cfg.DirectOutbound.Interface, bootstrapDNSTag))
+		openVPNProfile := openVPN.profile
+		openVPNRoutes = enterpriseSplitRoutes(openVPNProfile.Routes)
+		openVPNProfile.Routes = openVPNRoutes
+		endpoints = append(endpoints, openVPNProfile.Endpoint(openVPN.username, openVPN.password, cfg.DirectOutbound.Interface, bootstrapDNSTag))
 		endpointTags = append(endpointTags, openvpnprofile.EndpointTag)
 	}
 	validTargets := append(append([]string(nil), outboundTags...), endpointTags...)
@@ -89,6 +100,8 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 	if err != nil {
 		return compiledProfile{}, fmt.Errorf("compile injected rules: %w", err)
 	}
+	corporateExactDomains, corporateDomainSuffixes := corporateDomainScope(prependRules, profileRules, appendRules)
+	directExactDomains, directDomainSuffixes := domainScopeForOutbound(directTag, prependRules, profileRules, appendRules)
 
 	var routeRuleSets []any
 	if cfg.Core.DomesticDirect {
@@ -106,6 +119,10 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 			finalOutbound = directTag
 		}
 	}
+	if !cfg.Core.PublicProxyEnabled {
+		finalOutbound = directTag
+	}
+	dnsEgressOutbounds := publicDNSEgressOutbounds(profileOutbounds, profileEndpoints, finalOutbound, loadProxySelections(cfg), validTargets)
 	outbounds = append(outbounds, map[string]any{
 		"type":   corpendpoint.PublicAuthOutboundType,
 		"tag":    corpendpoint.PublicAuthOutboundTag,
@@ -153,20 +170,13 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 				"outbound":      openvpnprofile.EndpointTag,
 			})
 		}
-		if len(openVPN.profile.Routes) > 0 {
+		if len(openVPNRoutes) > 0 {
 			rules = append(rules, map[string]any{
-				"ip_cidr":  append([]string(nil), openVPN.profile.Routes...),
+				"ip_cidr":  append([]string(nil), openVPNRoutes...),
 				"action":   "route",
 				"outbound": openvpnprofile.EndpointTag,
 			})
 		}
-		// Pushed routes and split-DNS domains are known only after the server
-		// configures the tunnel; preferred_by covers those dynamic additions.
-		rules = append(rules, map[string]any{
-			"preferred_by": []string{openvpnprofile.EndpointTag},
-			"action":       "route",
-			"outbound":     openvpnprofile.EndpointTag,
-		})
 	}
 	rules = append(rules, profileRules...)
 	rules = append(rules, appendRules...)
@@ -188,6 +198,9 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 		)
 	}
 	rules = append(rules, map[string]any{"ip_is_private": true, "action": "route", "outbound": directTag})
+	if !cfg.Core.PublicProxyEnabled {
+		rules = neutralizePublicProxyRules(rules)
+	}
 
 	inbounds := make([]any, 0, 2)
 	if cfg.Core.TUNEnabled {
@@ -214,26 +227,27 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 		})
 	}
 
-	dnsServers, err := buildDNSServers(cfg.DNS.Upstream, finalOutbound, cfg.DirectOutbound.Interface)
+	dnsServers, err := buildDNSServers(cfg.DNS.Upstream, dnsEgressOutbounds, cfg.DirectOutbound.Interface)
 	if err != nil {
 		return compiledProfile{}, fmt.Errorf("compile DNS: %w", err)
 	}
-	var dnsRules []any
-	if openVPN != nil {
-		dnsRules = append(dnsRules, map[string]any{
+	dnsRules := []any{
+		map[string]any{
 			"preferred_by": []string{dnsTransportTag},
 			"action":       "route",
 			"server":       dnsTransportTag,
+		},
+	}
+	if len(directExactDomains) > 0 || len(directDomainSuffixes) > 0 {
+		dnsRules = append(dnsRules, map[string]any{
+			"domain":        append([]string(nil), directExactDomains...),
+			"domain_suffix": append([]string(nil), directDomainSuffixes...),
+			"action":        "route",
+			"server":        domesticDNSTag,
 		})
-		dnsServers = append(dnsServers, map[string]any{
-			"type":                     "openvpn",
-			"tag":                      openvpnprofile.PushedDNSTag,
-			"endpoint":                 openvpnprofile.EndpointTag,
-			"accept_default_resolvers": false,
-			"accept_search_domain":     true,
-		})
-		staticDNSDefault := false
-		if len(openVPN.profile.DNSServers) > 0 {
+	}
+	if openVPN != nil {
+		if len(openVPN.profile.DNSServers) > 0 && len(openVPN.profile.Domains) > 0 {
 			dnsServers = append(dnsServers, map[string]any{
 				"type":     openvpnprofile.StaticDNSType,
 				"tag":      openvpnprofile.StaticDNSTag,
@@ -241,27 +255,22 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 				"servers":  append([]string(nil), openVPN.profile.DNSServers...),
 				"domains":  append([]string(nil), openVPN.profile.Domains...),
 			})
-			if len(openVPN.profile.Domains) > 0 {
-				dnsRules = append(dnsRules, map[string]any{
-					"preferred_by": []string{openvpnprofile.StaticDNSTag},
-					"action":       "route",
-					"server":       openvpnprofile.StaticDNSTag,
-				})
-			} else {
-				staticDNSDefault = true
-			}
-		}
-		dnsRules = append(dnsRules, map[string]any{
-			"preferred_by": []string{openvpnprofile.PushedDNSTag},
-			"action":       "route",
-			"server":       openvpnprofile.PushedDNSTag,
-		})
-		if staticDNSDefault {
 			dnsRules = append(dnsRules, map[string]any{
-				"action": "route",
-				"server": openvpnprofile.StaticDNSTag,
+				"preferred_by": []string{openvpnprofile.StaticDNSTag},
+				"action":       "route",
+				"server":       openvpnprofile.StaticDNSTag,
 			})
 		}
+	}
+	if cfg.Core.DomesticDirect {
+		// Keep domestic CDN selection aligned with the physical DIRECT path while
+		// preserving encrypted DNS. Explicit DIRECT and OpenVPN split-DNS rules
+		// above retain priority; every unrelated domain stays on proxy DoH.
+		dnsRules = append(dnsRules, map[string]any{
+			"rule_set": []string{domesticDomainRuleSetTag},
+			"action":   "route",
+			"server":   domesticDNSTag,
+		})
 	}
 	routeOptions := map[string]any{
 		"rules":                   rules,
@@ -293,7 +302,16 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 	if err != nil {
 		return compiledProfile{}, fmt.Errorf("encode sing-box configuration: %w", err)
 	}
-	return compiledProfile{content: content, defaultRoute: finalOutbound, outboundTags: outboundTags}, nil
+	return compiledProfile{
+		content:                 content,
+		defaultRoute:            finalOutbound,
+		outboundTags:            outboundTags,
+		corporateExactDomains:   corporateExactDomains,
+		corporateDomainSuffixes: corporateDomainSuffixes,
+		directExactDomains:      directExactDomains,
+		directDomainSuffixes:    directDomainSuffixes,
+		dnsEgressOutbounds:      dnsEgressOutbounds,
+	}, nil
 }
 
 func loadProfile(cfg *appconfig.Config) ([]map[string]any, []map[string]any, []any, string, error) {
@@ -337,6 +355,109 @@ func loadProfile(cfg *appconfig.Config) ([]map[string]any, []map[string]any, []a
 	return outbounds, endpoints, rules, final, nil
 }
 
+func publicDNSEgressOutbounds(outbounds, endpoints []map[string]any, finalOutbound string, selections map[string]string, validTargets ...[]string) []string {
+	byTag := make(map[string]map[string]any, len(outbounds)+len(endpoints))
+	for _, entry := range append(append([]map[string]any(nil), outbounds...), endpoints...) {
+		if tag, _ := entry["tag"].(string); tag != "" && (len(validTargets) == 0 || containsString(validTargets[0], tag)) {
+			byTag[tag] = entry
+		}
+	}
+
+	memberTags := func(entry map[string]any) []string {
+		rawMembers, _ := entry["outbounds"].([]any)
+		members := make([]string, 0, len(rawMembers))
+		for _, raw := range rawMembers {
+			if member, ok := raw.(string); ok && member != "" {
+				members = append(members, member)
+			}
+		}
+		return members
+	}
+	var resolveLeaf func(string, map[string]bool) string
+	resolveLeaf = func(tag string, seen map[string]bool) string {
+		if tag == "" || seen[tag] {
+			return ""
+		}
+		seen[tag] = true
+		entry := byTag[tag]
+		if entry == nil {
+			return ""
+		}
+		typeName, _ := entry["type"].(string)
+		if typeName != "selector" && typeName != "urltest" {
+			if typeName == "direct" || typeName == "block" {
+				return ""
+			}
+			return tag
+		}
+		members := memberTags(entry)
+		selected := selections[tag]
+		if !containsString(members, selected) {
+			selected, _ = entry["default"].(string)
+		}
+		if !containsString(members, selected) && len(members) > 0 {
+			selected = members[0]
+		}
+		return resolveLeaf(selected, seen)
+	}
+
+	selectedLeaf := resolveLeaf(finalOutbound, make(map[string]bool))
+	finalEntry := byTag[finalOutbound]
+	finalType, _ := finalEntry["type"].(string)
+	finalIsGroup := finalType == "selector" || finalType == "urltest"
+	if !finalIsGroup && selectedLeaf == "" {
+		return nil
+	}
+	candidates := make([]string, 0, len(outbounds)+len(endpoints)+1)
+	if finalIsGroup {
+		candidates = append(candidates, finalOutbound)
+	} else {
+		candidates = append(candidates, selectedLeaf)
+	}
+	appendLeaves := func(entries []map[string]any) {
+		for _, entry := range entries {
+			tag, _ := entry["tag"].(string)
+			typeName, _ := entry["type"].(string)
+			if tag == "" || tag == selectedLeaf || typeName == "direct" || typeName == "block" || typeName == "selector" || typeName == "urltest" || containsString(candidates, tag) {
+				continue
+			}
+			candidates = append(candidates, tag)
+		}
+	}
+	appendLeaves(outbounds)
+	appendLeaves(endpoints)
+	if finalIsGroup && selectedLeaf != "" && !containsString(candidates, selectedLeaf) {
+		candidates = append(candidates, selectedLeaf)
+	}
+	if len(candidates) > maxPublicDNSEgresses {
+		candidates = candidates[:maxPublicDNSEgresses]
+	}
+	return candidates
+}
+func neutralizePublicProxyRules(rules []any) []any {
+	for _, raw := range rules {
+		rule, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		outbound, _ := rule["outbound"].(string)
+		if outbound == "" || isIndependentRouteTarget(outbound) {
+			continue
+		}
+		rule["outbound"] = directTag
+	}
+	return rules
+}
+
+func isIndependentRouteTarget(tag string) bool {
+	switch tag {
+	case directTag, "reject", "block", corpEndpointTag, openvpnprofile.EndpointTag, corpendpoint.PublicAuthOutboundTag:
+		return true
+	default:
+		return false
+	}
+}
+
 func loadRulePlan(cfg *appconfig.Config) (profile.RulePlan, error) {
 	content, err := cfg.ReadRulePlan(profile.MaxRulePlanBytes)
 	if err != nil {
@@ -346,6 +467,76 @@ func loadRulePlan(cfg *appconfig.Config) (profile.RulePlan, error) {
 		return profile.RulePlan{}, err
 	}
 	return profile.ParseRulePlan(content)
+}
+
+func corporateDomainScope(ruleGroups ...[]any) (exactDomains, domainSuffixes []string) {
+	return domainScopeForOutbound(corpEndpointTag, ruleGroups...)
+}
+
+func domainScopeForOutbound(outbound string, ruleGroups ...[]any) (exactDomains, domainSuffixes []string) {
+	exactSeen := make(map[string]struct{})
+	suffixSeen := make(map[string]struct{})
+	appendUnique := func(target *[]string, seen map[string]struct{}, raw string) {
+		domain := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "*."), ".")
+		domain = strings.TrimSuffix(domain, ".")
+		if domain == "" {
+			return
+		}
+		if _, exists := seen[domain]; exists {
+			return
+		}
+		seen[domain] = struct{}{}
+		*target = append(*target, domain)
+	}
+	for _, rules := range ruleGroups {
+		for _, raw := range rules {
+			rule, ok := raw.(map[string]any)
+			if !ok || rule["outbound"] != outbound {
+				continue
+			}
+			for _, domain := range stringValues(rule["domain"]) {
+				appendUnique(&exactDomains, exactSeen, domain)
+			}
+			for _, domain := range stringValues(rule["domain_suffix"]) {
+				appendUnique(&domainSuffixes, suffixSeen, domain)
+			}
+		}
+	}
+	return exactDomains, domainSuffixes
+}
+
+func stringValues(value any) []string {
+	switch values := value.(type) {
+	case []string:
+		return values
+	case []any:
+		result := make([]string, 0, len(values))
+		for _, value := range values {
+			if text, ok := value.(string); ok {
+				result = append(result, text)
+			}
+		}
+		return result
+	case string:
+		return []string{values}
+	default:
+		return nil
+	}
+}
+
+func enterpriseSplitRoutes(routes []string) []string {
+	filtered := make([]string, 0, len(routes))
+	for _, raw := range routes {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		prefix = prefix.Masked()
+		if corpendpoint.IsNonPublicSplitPrefix(prefix) {
+			filtered = append(filtered, prefix.String())
+		}
+	}
+	return filtered
 }
 
 func containsString(values []string, target string) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -19,12 +20,16 @@ type DNSOptions struct {
 	PublicTransports []string `json:"public_transports"`
 }
 
+var publicDNSAttemptTimeout = 2 * time.Second
+
 type DNSTransport struct {
 	tag              string
 	runtime          *Runtime
 	ctx              context.Context
 	publicTags       []string
 	publicTransports []adapter.DNSTransport
+	publicAccess     sync.Mutex
+	publicPreferred  int
 }
 
 var _ adapter.DNSTransportWithPreferredDomain = (*DNSTransport)(nil)
@@ -79,7 +84,11 @@ func (t *DNSTransport) Start(stage adapter.StartStage) error {
 	return nil
 }
 func (t *DNSTransport) Reset() {
-	for _, transport := range t.publicTransports {
+	t.publicAccess.Lock()
+	t.publicPreferred = 0
+	transports := append([]adapter.DNSTransport(nil), t.publicTransports...)
+	t.publicAccess.Unlock()
+	for _, transport := range transports {
 		transport.Reset()
 	}
 }
@@ -139,16 +148,29 @@ func (t *DNSTransport) exchangeCorporate(ctx context.Context, message *mdns.Msg)
 }
 
 func (t *DNSTransport) exchangePublic(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
-	if len(t.publicTransports) == 0 {
+	t.publicAccess.Lock()
+	transports := append([]adapter.DNSTransport(nil), t.publicTransports...)
+	preferred := t.publicPreferred
+	t.publicAccess.Unlock()
+	if len(transports) == 0 {
 		return nil, fmt.Errorf("public DNS transports are not started")
 	}
+	if preferred < 0 || preferred >= len(transports) {
+		preferred = 0
+	}
 	var lastErr error
-	for _, transport := range t.publicTransports {
-		response, exchangeErr := transport.Exchange(ctx, message.Copy())
+	for offset := range transports {
+		index := (preferred + offset) % len(transports)
+		attemptCtx, cancel := context.WithTimeout(ctx, publicDNSAttemptTimeout)
+		response, exchangeErr := transports[index].Exchange(attemptCtx, message.Copy())
+		cancel()
 		if exchangeErr == nil {
+			t.publicAccess.Lock()
+			t.publicPreferred = index
+			t.publicAccess.Unlock()
 			return response, nil
 		}
-		lastErr = exchangeErr
+		lastErr = fmt.Errorf("%s: %w", transports[index].Tag(), exchangeErr)
 	}
 	return nil, fmt.Errorf("proxy DoH exchange: %w", lastErr)
 }

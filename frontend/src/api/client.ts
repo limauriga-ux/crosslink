@@ -194,11 +194,8 @@ export const api = {
   pingSingleNode(nodeID: number): Promise<VPNNodesResult> {
     return call('PingSingleNode', nodeID)
   },
-  connectVPN(nodeID: number, followSplitRoutes: boolean): Promise<CommandResult> {
-    return call('ConnectVPN', nodeID, followSplitRoutes)
-  },
-  setFollowSplitRoutes(v: boolean): Promise<CommandResult> {
-    return call('SetFollowSplitRoutes', v)
+  connectVPN(nodeID: number): Promise<CommandResult> {
+    return call('ConnectVPN', nodeID, true)
   },
   disconnectVPN(): Promise<CommandResult> {
     return call('DisconnectVPN')

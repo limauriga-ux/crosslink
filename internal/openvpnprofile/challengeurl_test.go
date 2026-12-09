@@ -46,34 +46,34 @@ func TestChallengeURLAllowedWithoutRemotesRejectsEverything(t *testing.T) {
 }
 
 func TestChallengeURLAllowedAcceptsExplicitSplitDomainForIPRemote(t *testing.T) {
-	remotes := []Remote{{Server: "192.0.2.20", Port: 12294, Network: "tcp"}}
-	if !ChallengeURLAllowed("https://vpn.corp.example/oauth2/start?state=x", remotes, "corp.example") {
+	remotes := []Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}}
+	if !ChallengeURLAllowed("https://ovpn.zyql.com/oauth2/start?state=x", remotes, "zyql.com") {
 		t.Fatal("SSO URL under explicit OpenVPN split domain was rejected")
 	}
 	for _, rawURL := range []string{
-		"https://corp.example.evil.example/auth",
+		"https://zyql.com.evil.example/auth",
 		"https://evil.example/auth",
-		"http://vpn.corp.example/auth",
+		"http://ovpn.zyql.com/auth",
 	} {
-		if ChallengeURLAllowed(rawURL, remotes, "corp.example") {
+		if ChallengeURLAllowed(rawURL, remotes, "zyql.com") {
 			t.Fatalf("untrusted challenge URL was allowed: %s", rawURL)
 		}
 	}
 }
 
 func TestChallengeURLAllowedRejectsPublicSuffixOwnership(t *testing.T) {
-	remotes := []Remote{{Server: "192.0.2.20", Port: 12294, Network: "tcp"}}
+	remotes := []Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}}
 	if ChallengeURLAllowed("https://attacker.com/auth", remotes, "com") {
 		t.Fatal("public suffix widened challenge ownership to arbitrary host")
 	}
 }
 
 func TestChallengeURLScopeDerivesNarrowestTrustedSuffix(t *testing.T) {
-	remotes := []Remote{{Server: "192.0.2.20", Port: 12294, Network: "tcp"}}
-	if scope, ok := ChallengeURLScope(" HTTPS://VPN.CORP.EXAMPLE./oauth2/start?state=x ", remotes, "corp.example"); !ok || scope != "corp.example" {
+	remotes := []Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}}
+	if scope, ok := ChallengeURLScope(" HTTPS://OVPN.ZYQL.COM./oauth2/start?state=x ", remotes, "zyql.com"); !ok || scope != "zyql.com" {
 		t.Fatalf("challenge URL scope = %q, %v", scope, ok)
 	}
-	if scope, ok := ChallengeURLScope("https://192.0.2.20/auth", remotes, "corp.example"); !ok || scope != "192.0.2.20" {
+	if scope, ok := ChallengeURLScope("https://139.224.48.137/auth", remotes, "zyql.com"); !ok || scope != "139.224.48.137" {
 		t.Fatalf("IP challenge URL scope = %q, %v", scope, ok)
 	}
 	domainRemotes := []Remote{{Server: "vpn.example.com", Port: 443, Network: "tcp"}}
@@ -81,17 +81,17 @@ func TestChallengeURLScopeDerivesNarrowestTrustedSuffix(t *testing.T) {
 		t.Fatalf("domain remote challenge scope = %q, %v", scope, ok)
 	}
 	for _, rawURL := range []string{
-		"http://vpn.corp.example/auth",
-		"https://user:pass@vpn.corp.example/auth",
+		"http://ovpn.zyql.com/auth",
+		"https://user:pass@ovpn.zyql.com/auth",
 		"https://co.uk/auth",
 		"not-a-url",
 		"https://attacker.com/auth",
 	} {
-		if scope, ok := ChallengeURLScope(rawURL, remotes, "corp.example"); ok {
+		if scope, ok := ChallengeURLScope(rawURL, remotes, "zyql.com"); ok {
 			t.Fatalf("untrusted challenge URL %q returned scope %q", rawURL, scope)
 		}
 	}
-	if _, ok := ChallengeURLScope("https://192.0.2.21/auth", remotes, "corp.example"); ok {
+	if _, ok := ChallengeURLScope("https://139.224.48.138/auth", remotes, "zyql.com"); ok {
 		t.Fatal("unknown IP challenge URL derived a scope")
 	}
 }

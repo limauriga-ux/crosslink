@@ -3,9 +3,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ArrowDown, ArrowUp, Download, FileJson, Gauge, ListTree, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
+import { useAppStore } from '../stores/app'
 import type { ProxyGroupResult, ProxyProfileResult, RulePlanResult } from '../types'
 
 const message = useMessage()
+const store = useAppStore()
 const loading = ref(false)
 const saving = ref(false)
 const importing = ref(false)
@@ -18,6 +20,12 @@ const testingGroup = ref('')
 const selecting = ref('')
 const groupsRuntime = ref(false)
 const restartingDaemon = ref(false)
+const previewStatus = computed(() => {
+  const status = store.vpnDiagnostics
+  if (status?.ok === false) return 'daemon 服务不可达：只能查看配置，选择操作不会保存；请先启动或重启 daemon。'
+  if (status?.core_start_error) return `公网核心启动失败，当前未启用公网代理。${status.core_start_error}`
+  return '当前仅显示已导入配置，尚未取得公网核心实时状态；这不代表公网代理已经启用。'
+})
 
 
 interface RoutePreviewRow {
@@ -135,7 +143,7 @@ const profileSummary = computed(() => {
 
 onMounted(async () => {
   await loadProfile()
-  await loadGroups()
+  await Promise.all([loadGroups(), store.refreshVPNStatus()])
   await loadRulePlan()
 })
 
@@ -175,7 +183,7 @@ async function restartDaemon() {
     const response = await api.restartDaemon('')
     if (!response.ok) throw new Error(response.summary || response.details || '重启 daemon 失败')
     await new Promise(resolve => setTimeout(resolve, 600))
-    await loadGroups()
+    await Promise.all([loadGroups(), store.refreshVPNStatus()])
     if (!groupsRuntime.value) throw new Error('daemon 已重启，但公网核心仍未运行，请查看设置中的服务状态')
     message.success('CrossLink daemon 已更新并恢复实时控制')
   } catch (error) {
@@ -189,10 +197,11 @@ async function chooseProxy(groupTag: string, outboundTag: string) {
   try {
     const response = await api.selectProxy(groupTag, outboundTag)
     if (!response.ok) throw new Error(response.summary || '切换节点失败')
-    await loadGroups()
+    await Promise.all([loadGroups(), store.refreshVPNStatus()])
     message.success(`已切换到 ${outboundTag}`)
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error))
+    await Promise.all([loadGroups(), store.refreshVPNStatus()])
   } finally {
     selecting.value = ''
   }
@@ -361,7 +370,10 @@ async function importSubscription() {
         <div class="group-list">
           <n-alert v-if="groups.length && !groupsRuntime" type="info" :show-icon="false" class="preview-alert">
             <div class="preview-content">
-              <span>当前仅显示已导入配置，公网代理核心没有提供实时状态；这不代表公网代理已经启用。</span>
+              <div>
+                <p>{{ previewStatus }}</p>
+                <p>daemon 可达时，仍可手动选择 selector 节点：先保存选择，再尝试启动核心；若启动失败，选择会保留，可继续换节点重试。urltest 自动选路与测速需等待核心运行。</p>
+              </div>
               <n-button size="small" type="primary" :loading="restartingDaemon" @click="restartDaemon">更新并重启 daemon</n-button>
             </div>
           </n-alert>
@@ -387,7 +399,7 @@ async function importSubscription() {
                 :key="item.tag"
                 class="proxy-node"
                 :class="{ selected: item.selected }"
-                :disabled="!groupsRuntime || group.type !== 'selector' || selecting !== ''"
+                :disabled="group.type !== 'selector' || selecting !== ''"
                 @click="chooseProxy(group.tag, item.tag)"
               >
                 <span class="proxy-main">

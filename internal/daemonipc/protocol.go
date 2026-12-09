@@ -15,8 +15,8 @@ type Cmd struct {
 	Username    string `json:"username,omitempty"`
 	Secret      string `json:"secret,omitempty"`
 	ChallengeID string `json:"challenge_id,omitempty"`
-	// FollowSplitRoutes is a pointer so an omitted field can preserve the last
-	// split/full-tunnel choice.
+	// FollowSplitRoutes remains on the wire for GUI/daemon version skew. The
+	// daemon enforces true; callers cannot enable a corporate full tunnel.
 	FollowSplitRoutes *bool `json:"follow_split_routes,omitempty"`
 }
 
@@ -88,12 +88,18 @@ type VPNStatusDTO struct {
 	CorporateIgnoredPublicRoutes  int      `json:"corporate_ignored_public_routes,omitempty"`
 	CorporateIgnoredPublicDomains int      `json:"corporate_ignored_public_domains,omitempty"`
 	CoreRunning                   bool     `json:"core_running,omitempty"`
+	CoreStartError                string   `json:"core_start_error,omitempty"`
 	TUNEnabled                    bool     `json:"tun_enabled,omitempty"`
 	ProxyAvailable                bool     `json:"proxy_available,omitempty"`
 	PublicProxyEnabled            bool     `json:"public_proxy_enabled,omitempty"`
+	PublicProxySwitch             bool     `json:"public_proxy_switch"`
 	PublicDefault                 string   `json:"public_default,omitempty"`
 	PublicSelected                string   `json:"public_selected,omitempty"`
 	PublicSelectedType            string   `json:"public_selected_type,omitempty"`
+	PublicSelectedHealthKnown     bool     `json:"public_selected_health_known,omitempty"`
+	PublicSelectedHealthy         bool     `json:"public_selected_healthy,omitempty"`
+	PublicSelectedError           string   `json:"public_selected_error,omitempty"`
+	DNSEgressOutbounds            []string `json:"dns_egress_outbounds,omitempty"`
 	PublicChain                   []string `json:"public_chain,omitempty"`
 	SystemTUNInterface            string   `json:"system_tun_interface,omitempty"`
 	ExternalTUNs                  []string `json:"external_tuns,omitempty"`

@@ -38,7 +38,7 @@ remote-cert-tls server
 route-nopull
 route 10.130.0.0 255.255.0.0 vpn_gateway
 route-ipv6 2001:db8:1234::/48
-dhcp-option DNS 10.20.0.53
+dhcp-option DNS 10.140.1.88
 dhcp-option DOMAIN corp.example
 reneg-sec 86400
 tun-mtu 1400

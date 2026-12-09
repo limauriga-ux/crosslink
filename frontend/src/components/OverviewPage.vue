@@ -6,7 +6,7 @@ import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import type { IPInfoResult, ProxyGroupResult, VPNNode } from '../types'
 
-const emit = defineEmits<{ 'select-node': [node: VPNNode] }>()
+const emit = defineEmits<{ 'select-node': [node: VPNNode]; 'open-openvpn': [] }>()
 const store = useAppStore()
 const message = useMessage()
 
@@ -34,7 +34,16 @@ const publicRouteSummary = computed(() => publicGroups.value
 
 const publicProxyStatus = computed(() => {
   const status = store.vpnDiagnostics
+  if (status?.public_proxy_switch === false) {
+    return { label: '已关闭', type: 'default' as const, detail: '公网代理已单独关闭。未命中 CorpLink 或 OpenVPN 的流量走 DIRECT，另外两条链路不受影响。' }
+  }
+  if (status?.ok === false) {
+    return { label: '服务不可达', type: 'error' as const, detail: status.error || '无法连接 daemon，请先启动或重启服务；配置预览不代表代理已启用' }
+  }
   if (!status?.core_running) {
+    if (status?.core_start_error) {
+      return { label: '启动失败', type: 'error' as const, detail: `公网核心启动失败，当前未启用公网代理。可在“公网代理”页面换节点重试。${status.core_start_error}` }
+    }
     if (store.vpnMixedAddr) {
       return { label: '状态未知', type: 'warning' as const, detail: '当前 daemon 版本不支持公网状态判断，请先更新并重启 daemon' }
     }
@@ -47,6 +56,16 @@ const publicProxyStatus = computed(() => {
       detail: `外部 TUN ${status.public_route_conflicts.join('、')} 正在接管公网路由；CrossLink 不能声称系统流量已走所选节点`,
     }
   }
+	if (status.public_selected_health_known && !status.public_selected_healthy) {
+		const dnsPath = status.dns_egress_outbounds?.length
+			? `代理 DoH 可在 ${status.dns_egress_outbounds.join('、')} 间容错。`
+			: ''
+		return {
+			label: '公网节点故障',
+			type: 'warning' as const,
+			detail: `当前所选公网节点不可用；统一核心、TUN、DIRECT、CorpLink 与 OpenVPN 继续运行。${dnsPath}${status.public_selected_error || ''}`,
+		}
+	}
   if (status.public_proxy_enabled) {
     return { label: '已启用', type: 'success' as const, detail: 'CrossLink TUN 已接管流量，默认公网出口使用代理节点' }
   }
@@ -393,7 +412,7 @@ async function handlePowerClick() {
     connecting.value = true
     error.value = ''
     try {
-      const res = await api.connectVPN(store.selectedNodeId, store.followSplitRoutes)
+      const res = await api.connectVPN(store.selectedNodeId)
       if (res.ok) {
         await store.refreshVPNStatus()
       } else {
@@ -407,34 +426,79 @@ async function handlePowerClick() {
   }
 }
 
-async function onFollowSplitRoutesChange(v: boolean) {
-  const previous = store.followSplitRoutes
-  store.followSplitRoutes = v
-  // Apply in real time, then read the mode back from the daemon. The persisted
-  // GUI preference is not evidence that the running route table changed.
-  if (store.vpnConnected || store.vpnInFlight) {
-    try {
-      const res = await api.setFollowSplitRoutes(v)
-      if (!res.ok) throw new Error(res.summary || '切换失败')
-      await store.refreshVPNStatus()
-      const live = store.vpnDiagnostics
-      if (live?.route_mode_known && live.follow_split_routes !== v) {
-        throw new Error('daemon 未采用请求的企业路由模式')
-      }
-      await refreshIPInfo()
-      message.success(v ? '已生效：仅企业规则走公司链路' : '已生效：企业全隧道')
-    } catch (error) {
-      await store.refreshVPNStatus()
-      if (!store.vpnDiagnostics?.route_mode_known) store.followSplitRoutes = previous
-      message.error(error instanceof Error ? error.message : '切换失败，请重试')
-    }
-  }
+const publicProxyBusy = ref(false)
+const openVPNBusy = ref(false)
+const openVPNOn = computed(() => store.openVPNStatus?.active === true && store.openVPNStatus?.state !== 'disconnected')
+
+async function togglePublicProxy(enabled: boolean) {
+  publicProxyBusy.value = true
+  error.value = ''
   try {
-    await store.persistWindowState()
-  } catch { /* no-op outside Wails */ }
+    if (!store.config) await store.loadConfig()
+    if (!store.config) {
+      message.error('配置未加载')
+      return
+    }
+    store.config.core.public_proxy_enabled = enabled
+    if (!await store.saveConfig()) {
+      message.error(store.lastError || '公网代理开关保存失败')
+      return
+    }
+    await store.refreshVPNStatus()
+  } finally {
+    publicProxyBusy.value = false
+  }
 }
 
+async function toggleCorp(enabled: boolean) {
+  if (enabled === store.vpnConnected) return
+  if (!enabled) {
+    await store.disconnectVPN()
+    return
+  }
+  if (!store.selectedNodeId) {
+    message.info('请先在下方选择企业节点')
+    return
+  }
+  connecting.value = true
+  error.value = ''
+  try {
+    const res = await api.connectVPN(store.selectedNodeId)
+    if (res.ok) await store.refreshVPNStatus()
+    else error.value = res.summary || '连接失败'
+  } finally {
+    connecting.value = false
+  }
+}
 
+async function toggleOpenVPN(enabled: boolean) {
+  openVPNBusy.value = true
+  error.value = ''
+  try {
+    if (!enabled) {
+      const response = await api.disconnectOpenVPN()
+      if (!response.ok) message.error(response.error || 'OpenVPN 断开失败')
+      await store.refreshOpenVPNStatus()
+      return
+    }
+    const profile = await api.getOpenVPNProfile()
+    if (!profile.ok || !profile.exists) {
+      message.info('请先在 OpenVPN 页面导入配置')
+      emit('open-openvpn')
+      return
+    }
+    if (profile.requires_credentials) {
+      message.info('OpenVPN 需要认证，已打开 OpenVPN 页面')
+      emit('open-openvpn')
+      return
+    }
+    const response = await api.connectOpenVPN('', '')
+    if (!response.ok) message.error(response.error || 'OpenVPN 连接失败')
+    await store.refreshOpenVPNStatus()
+  } finally {
+    openVPNBusy.value = false
+  }
+}
 // Single mixed-port address used for all three proxy env vars.
 const proxyEnvText = computed(() => {
   const addr = store.vpnMixedAddr
@@ -469,12 +533,6 @@ const publicIPInfo = ref<IPInfoResult | null>(null)
 const corporateIPInfo = ref<IPInfoResult | null>(null)
 const ipInfoLoading = ref(false)
 const ipVisible = ref(false)
-const liveFollowSplitRoutes = computed(() => store.vpnDiagnostics?.route_mode_known
-  ? Boolean(store.vpnDiagnostics.follow_split_routes)
-  : store.followSplitRoutes)
-const routeModeLabel = computed(() => store.vpnDiagnostics?.route_mode_known
-  ? (liveFollowSplitRoutes.value ? '企业规则分流' : '企业全隧道')
-  : '模式未回读')
 
 function sameExit(left: IPInfoResult | null, right: IPInfoResult | null): boolean {
   if (!left?.ok || !right?.ok) return false
@@ -615,9 +673,34 @@ const diagRows = computed(() => {
         </n-button>
       </div>
     </n-alert>
+    <div class="card switch-card">
+      <div class="home-card-title"><SlidersHorizontal :size="15" /> 独立开关</div>
+      <div class="switch-grid">
+        <div class="switch-tile" :class="{ on: store.vpnDiagnostics?.public_proxy_switch !== false }">
+          <div class="option-text">
+            <span class="option-title">公网代理</span>
+            <span class="option-desc">{{ store.vpnDiagnostics?.public_proxy_switch === false ? '未命中流量走 DIRECT' : '海外流量走所选 ISP' }}</span>
+          </div>
+          <n-switch :value="store.vpnDiagnostics?.public_proxy_switch !== false" :loading="publicProxyBusy" @update:value="togglePublicProxy" />
+        </div>
+        <div class="switch-tile" :class="{ on: store.vpnConnected }">
+          <div class="option-text">
+            <span class="option-title">CorpLink</span>
+            <span class="option-desc">{{ store.vpnConnected ? (store.vpnNodeName || '企业节点已连接') : '只连接所选企业节点' }}</span>
+          </div>
+          <n-switch :value="store.vpnConnected" :loading="connecting || cancellingReconnect" :disabled="cancellingReconnect" @update:value="toggleCorp" />
+        </div>
+        <div class="switch-tile" :class="{ on: openVPNOn }">
+          <div class="option-text">
+            <span class="option-title">OpenVPN</span>
+            <span class="option-desc">{{ store.openVPNStatus?.profile_name || '未导入时打开配置页' }}</span>
+          </div>
+          <n-switch :value="openVPNOn" :loading="openVPNBusy" @update:value="toggleOpenVPN" />
+        </div>
+      </div>
+    </div>
 
     <div class="overview-grid">
-      <!-- 企业连接 -->
       <div class="card home-card">
         <div class="home-card-title"><Zap :size="15" /> 企业连接</div>
         <div class="conn-body">
@@ -692,38 +775,10 @@ const diagRows = computed(() => {
         </n-spin>
       </div>
 
-      <!-- 企业路由模式：显示 daemon 回读值，而不是仅显示本地偏好。 -->
-      <div v-if="store.isAuthenticated" class="card home-card">
-        <div class="home-card-title route-mode-title">
-          <span><SlidersHorizontal :size="15" /> 企业路由模式</span>
-          <n-tag size="small" :type="store.vpnDiagnostics?.route_mode_known ? 'success' : 'warning'">{{ routeModeLabel }}</n-tag>
-        </div>
-        <div class="option-row">
-          <div class="option-text">
-            <span class="option-title">按企业规则分流</span>
-            <span class="option-desc">{{ liveFollowSplitRoutes ? '仅企业命中的网段和域名走公司链路' : '企业端点优先匹配所有目的地' }}</span>
-          </div>
-          <n-switch :value="store.followSplitRoutes" size="small" @update:value="onFollowSplitRoutesChange" />
-        </div>
-        <div class="route-ownership">
-          <div><span>公司链路</span><strong>{{ liveFollowSplitRoutes ? `${store.vpnDiagnostics?.corporate_route_count ?? 0} 网段 + ${store.vpnDiagnostics?.corporate_domain_count ?? 0} 域名` : '全隧道优先' }}</strong></div>
-          <div><span>公网规则默认</span><strong>{{ store.vpnDiagnostics?.public_selected || '—' }}</strong></div>
-        </div>
-        <n-alert
-          v-if="liveFollowSplitRoutes && ((store.vpnDiagnostics?.corporate_ignored_public_routes ?? 0) > 0 || (store.vpnDiagnostics?.corporate_ignored_public_domains ?? 0) > 0)"
-          class="route-mode-warning"
-          type="info"
-          :show-icon="false"
-        >
-          已忽略企业下发的 {{ store.vpnDiagnostics?.corporate_ignored_public_routes ?? 0 }} 条公网 IP 路由和 {{ store.vpnDiagnostics?.corporate_ignored_public_domains ?? 0 }} 条公共后缀，防止 CDN 共享地址把 IPPure 等无关网站带到公司出口。
-        </n-alert>
-        <n-alert v-if="!liveFollowSplitRoutes" class="route-mode-warning" type="warning" :show-icon="false">
-          全隧道预期使用公司出口；下方“系统实际出口”会独立检测，不再根据开关推断。
-        </n-alert>
-      </div>
+      <!-- 企业链路固定为企业域/私有网段分流，公网永不进入企业端点。 -->
 
       <!-- 公网代理状态独立于企业连接。 -->
-      <div class="card home-card proxy-card">
+      <div class="card home-card proxy-card span-2">
         <div class="home-card-title public-title">
           <span><Globe2 :size="15" /> 公网代理</span>
           <n-tag size="small" :type="publicProxyStatus.type">{{ publicProxyStatus.label }}</n-tag>
@@ -763,7 +818,7 @@ const diagRows = computed(() => {
 
         <div v-if="store.vpnMixedAddr" class="ipinfo">
           <div class="ipinfo-head">
-            <span class="ipinfo-title"><MapPin :size="13" /> 系统实际出口 · {{ routeModeLabel }}</span>
+            <span class="ipinfo-title"><MapPin :size="13" /> 系统实际出口 · 企业域分流</span>
             <n-button size="tiny" quaternary circle :loading="ipInfoLoading" @click="refreshIPInfo">
               <template #icon><RefreshCw :size="12" /></template>
             </n-button>
@@ -854,6 +909,30 @@ const diagRows = computed(() => {
         </template>
         <p v-else class="traffic-empty">连接后显示实时流量</p>
       </div>
+      <div v-if="store.isAuthenticated" class="card home-card">
+        <div class="home-card-title route-mode-title">
+          <span><SlidersHorizontal :size="15" /> 企业路由边界</span>
+          <n-tag size="small" type="success">强制分流</n-tag>
+        </div>
+        <div class="option-row">
+          <div class="option-text">
+            <span class="option-title">仅司内域名和私有网段</span>
+            <span class="option-desc">CorpLink 与 OpenVPN 不接管公网；国内公网直连，海外公网走 ISP 节点</span>
+          </div>
+        </div>
+        <div class="route-ownership">
+          <div><span>公司链路</span><strong>{{ `${store.vpnDiagnostics?.corporate_route_count ?? 0} 网段 + ${store.vpnDiagnostics?.corporate_domain_count ?? 0} 域名` }}</strong></div>
+          <div><span>公网规则默认</span><strong>{{ store.vpnDiagnostics?.public_selected || '—' }}</strong></div>
+        </div>
+        <n-alert
+          v-if="((store.vpnDiagnostics?.corporate_ignored_public_routes ?? 0) > 0 || (store.vpnDiagnostics?.corporate_ignored_public_domains ?? 0) > 0)"
+          class="route-mode-warning"
+          type="info"
+          :show-icon="false"
+        >
+          已拒绝企业下发的 {{ store.vpnDiagnostics?.corporate_ignored_public_routes ?? 0 }} 条公网 IP 路由和 {{ store.vpnDiagnostics?.corporate_ignored_public_domains ?? 0 }} 个未授权公网域名，避免 Google、YouTube、共享 CDN 等公网流量进入公司链路。
+        </n-alert>
+      </div>
     </div>
 
     <p v-if="store.vpnConnected" class="bg-hint">关闭窗口后代理继续在后台运行，可从菜单栏图标查看或退出</p>
@@ -890,6 +969,35 @@ const diagRows = computed(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
+}
+.span-2 {
+  grid-column: 1 / -1;
+}
+
+.switch-card {
+  padding-bottom: 14px;
+}
+
+.switch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.switch-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ec-border-soft);
+  border-radius: var(--ec-radius-sm);
+}
+
+.switch-tile.on {
+  border-color: var(--ec-primary);
+  background: var(--ec-primary-soft);
 }
 
 .card {
@@ -1592,8 +1700,13 @@ const diagRows = computed(() => {
 }
 
 @media (max-width: 760px) {
-  .overview-grid {
+  .overview-grid,
+  .switch-grid {
     grid-template-columns: 1fr;
+  }
+
+  .span-2 {
+    grid-column: auto;
   }
 
   .stat-grid {

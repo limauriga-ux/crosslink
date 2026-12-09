@@ -32,10 +32,8 @@ export const useAppStore = defineStore('app', () => {
   const vpnDiagnostics = ref<VPNStatusResult | null>(null)
 	const openVPNStatus = ref<OpenVPNStatusResult | null>(null)
 
-  // True while the local proxy is usable. Judged on mixedAddr alone, NOT on
-  // reconnecting: mixedAddr is non-empty iff the mixed listener is published
-  // and serving (publishConnectedLocked, or the preserved generation during a
-  // reconnect backoff), and Disconnect() zeroes it.
+  // True while the local proxy is usable. Company disconnect keeps the public
+  // core and Mixed Port alive; only stopping the daemon clears mixedAddr.
   const vpnServing = computed(() => vpnConnected.value || vpnMixedAddr.value !== '')
 
   // True while a reconnect campaign is in flight. reconnecting alone LIES in
@@ -52,8 +50,6 @@ export const useAppStore = defineStore('app', () => {
   const selectedNodeName = ref('')
   const selectedNodeLatency = ref(0)
 
-  // Whether to respect server split-routes (true = split-tunnel, default)
-  const followSplitRoutes = ref(true)
 
 
   // User-added connectivity test sites, persisted alongside the toggles.
@@ -73,7 +69,6 @@ export const useAppStore = defineStore('app', () => {
         selected_node_id: selectedNodeId.value ?? undefined,
         selected_node_name: selectedNodeName.value || undefined,
         selected_node_latency: selectedNodeLatency.value || undefined,
-        follow_split_routes: followSplitRoutes.value,
         custom_test_targets: customTestTargets.value.length ? customTestTargets.value : undefined,
         removed_test_targets: removedTestTargets.value.length ? removedTestTargets.value : undefined,
       })
@@ -173,11 +168,6 @@ export const useAppStore = defineStore('app', () => {
       vpnProtocol.value = st.protocol || ''
       vpnConnectedAt.value = st.connected_at || 0
       vpnMixedAddr.value = st.mixed_addr || ''
-      if (st.route_mode_known && typeof st.follow_split_routes === 'boolean') {
-        const changed = followSplitRoutes.value !== st.follow_split_routes
-        followSplitRoutes.value = st.follow_split_routes
-        if (changed) persistWindowState()
-      }
       vpnDiagnostics.value = st
     } catch {
       // ignore
@@ -194,7 +184,7 @@ export const useAppStore = defineStore('app', () => {
 
   async function connectVPN(nodeID: number): Promise<boolean> {
     try {
-		const res = await api.connectVPN(nodeID, followSplitRoutes.value)
+		const res = await api.connectVPN(nodeID)
       if (res.ok) {
         await refreshVPNStatus()
         return true
@@ -218,8 +208,8 @@ export const useAppStore = defineStore('app', () => {
       vpnDNS.value = ''
       vpnProtocol.value = ''
       vpnConnectedAt.value = 0
-      vpnMixedAddr.value = ''
-      vpnDiagnostics.value = null
+      await refreshVPNStatus()
+      await refreshOpenVPNStatus()
     } catch (error) {
       lastError.value = errorText(error)
     }
@@ -261,7 +251,6 @@ export const useAppStore = defineStore('app', () => {
     selectedNodeId,
     selectedNodeName,
     selectedNodeLatency,
-    followSplitRoutes,
     customTestTargets,
     removedTestTargets,
     persistWindowState,

@@ -79,7 +79,7 @@ func serveStaticDNSTestConn(conn net.Conn) {
 func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 	raw, err := newStaticDNSTransport(context.Background(), nil, StaticDNSTag, StaticDNSOptions{
 		Endpoint: EndpointTag,
-		Servers:  []string{"10.20.0.53"},
+		Servers:  []string{"10.140.1.88"},
 		Domains:  []string{"Corp.Example."},
 	})
 	if err != nil {
@@ -95,7 +95,7 @@ func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 
 	rawDefault, err := newStaticDNSTransport(context.Background(), nil, StaticDNSTag, StaticDNSOptions{
 		Endpoint: EndpointTag,
-		Servers:  []string{"10.20.0.53"},
+		Servers:  []string{"10.140.1.88"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 func TestStaticDNSTransportUsesVPNDialerUDPPort53(t *testing.T) {
 	dialer := &staticDNSTestDialer{}
 	transport := &StaticDNSTransport{
-		servers: []netip.Addr{netip.MustParseAddr("10.20.0.53")},
+		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},
 		dialer:  dialer,
 	}
 	query := new(mdns.Msg)
@@ -127,14 +127,14 @@ func TestStaticDNSTransportUsesVPNDialerUDPPort53(t *testing.T) {
 	if len(dialer.networks) != 1 || dialer.networks[0] != N.NetworkUDP {
 		t.Fatalf("dial networks = %#v", dialer.networks)
 	}
-	if len(dialer.destinations) != 1 || dialer.destinations[0].Addr != netip.MustParseAddr("10.20.0.53") || dialer.destinations[0].Port != 53 {
+	if len(dialer.destinations) != 1 || dialer.destinations[0].Addr != netip.MustParseAddr("10.140.1.88") || dialer.destinations[0].Port != 53 {
 		t.Fatalf("dial destinations = %#v", dialer.destinations)
 	}
 }
 
 func TestStaticDNSTransportFailureDoesNotProducePublicFallback(t *testing.T) {
 	transport := &StaticDNSTransport{
-		servers: []netip.Addr{netip.MustParseAddr("10.20.0.53")},
+		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},
 		dialer:  &staticDNSTestDialer{fail: errors.New("OpenVPN endpoint disconnected")},
 	}
 	query := new(mdns.Msg)
@@ -147,7 +147,7 @@ func TestStaticDNSTransportFailureDoesNotProducePublicFallback(t *testing.T) {
 
 func TestStaticDNSTransportHonorsContextTimeout(t *testing.T) {
 	transport := &StaticDNSTransport{
-		servers: []netip.Addr{netip.MustParseAddr("10.20.0.53")},
+		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},
 		dialer:  &staticDNSTestDialer{stall: true},
 	}
 	query := new(mdns.Msg)

@@ -17,7 +17,7 @@ func TestPinCorplinkControlRoutesPinsEveryPhysicalDNSAddress(t *testing.T) {
 		context.Background(),
 		func(context.Context) ([]string, error) {
 			resolved = true
-			return []string{"192.0.2.10", "198.51.100.20", "203.0.113.30"}, nil
+			return []string{"14.103.68.157", "14.103.91.199", "14.103.29.213"}, nil
 		},
 		"en0",
 		func(ip, iface string) error {
@@ -28,7 +28,7 @@ func TestPinCorplinkControlRoutesPinsEveryPhysicalDNSAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"192.0.2.10@en0", "198.51.100.20@en0", "203.0.113.30@en0"}
+	want := []string{"14.103.68.157@en0", "14.103.91.199@en0", "14.103.29.213@en0"}
 	if !resolved || !reflect.DeepEqual(calls, want) {
 		t.Fatalf("resolved=%v routes=%v want=%v", resolved, calls, want)
 	}
@@ -44,14 +44,14 @@ func TestPinCorplinkControlRoutesReturnsResolverAndRouteErrors(t *testing.T) {
 
 	routeErr := errors.New("route failed")
 	err := pinCorplinkControlRoutes(context.Background(), func(context.Context) ([]string, error) {
-		return []string{"192.0.2.10", "198.51.100.20"}, nil
+		return []string{"14.103.68.157", "14.103.91.199"}, nil
 	}, "en0", func(ip, _ string) error {
-		if ip == "192.0.2.10" {
+		if ip == "14.103.68.157" {
 			return routeErr
 		}
 		return nil
 	})
-	if !errors.Is(err, routeErr) || !strings.Contains(err.Error(), "192.0.2.10") {
+	if !errors.Is(err, routeErr) || !strings.Contains(err.Error(), "14.103.68.157") {
 		t.Fatalf("route error = %v", err)
 	}
 }

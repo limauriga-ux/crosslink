@@ -1,17 +1,16 @@
 #!/bin/sh
 set -eu
 
-VERSION="0.3.0-rc.2"
+VERSION="0.3.0-beta.15-overview-layout"
 DMG_NAME="CrossLink-v${VERSION}-darwin-arm64.dmg"
-DMG_SHA256="79e7ee55746b095700f8a050dcabb1961362fc669b34df5af8670e61b816abea"
-REPOSITORY="limauriga-ux/crosslink"
+DMG_SHA256="b2dbf40465ce809e3a297c45275187a3835f01821b6711c54dcd1cc2cae09435"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-LOCAL_BUILD_DMG="$REPO_ROOT/dist/$DMG_NAME"
+LOCAL_DMG="$REPO_ROOT/dist/$DMG_NAME"
 
 APP_PATH="/Applications/CrossLink.app"
 DATA_DIR="$HOME/.crosslink"
-STATE_ROOT="$HOME/.crosslink-beta-switch"
+STATE_ROOT="$HOME/.crosslink-switch-independent"
 SERVICE_LABEL="io.github.limauriga.crosslink.daemon"
 SERVICE_PLIST="/Library/LaunchDaemons/${SERVICE_LABEL}.plist"
 PRIVILEGED_HELPER="/Library/PrivilegedHelperTools/${SERVICE_LABEL}"
@@ -19,20 +18,13 @@ DAEMON_PROCESS_PATTERN='(^|/)(crosslink-daemon|io\.github\.limauriga\.crosslink\
 
 YES=0
 BACKUP_ARG=""
-DMG_ARG=""
 TMP_DIR=""
 MOUNT_POINT=""
 APP_STAGE=""
 BACKUP_DIR=""
 
-log() {
-  printf '\n==> %s\n' "$*" >&2
-}
-
-warn() {
-  printf 'warning: %s\n' "$*" >&2
-}
-
+log() { printf '\n==> %s\n' "$*" >&2; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
 die() {
   printf 'error: %s\n' "$*" >&2
   if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
@@ -59,23 +51,20 @@ trap 'exit 130' HUP INT TERM
 usage() {
   cat <<EOF
 Usage:
-  $0 install [--dmg PATH] [--yes]
+  $0 install [--yes]
   $0 rollback [--backup PATH] [--yes]
   $0 status
 
-install
-  Prefer dist/$DMG_NAME, or use --dmg PATH. If neither exists, download
-  the release with an authenticated GitHub CLI. Verify the fixed SHA-256,
-  stop the existing service, back up the app/data, replace the app, and
-  launch the Beta. The Beta GUI installs its root-owned helper.
+install replaces /Applications/CrossLink.app with the pinned local build:
+  $LOCAL_DMG
+  SHA-256 $DMG_SHA256
 
-rollback
-  Stop the Beta service, preserve current Beta data, restore the selected
-  pre-Beta backup, restore the previous app, then launch it.
+It stops the running GUI and root helper, backs up the app and ~/.crosslink,
+then launches the new app. The new GUI installs its own helper. OpenVPN
+authentication does not survive the helper restart.
 
-status
-  Show the installed app version, service definition, helper metadata,
-  running CrossLink processes, and latest backup path.
+rollback restores the backup created by this script. It does not use backups
+created by scripts/switch_local_release.sh.
 EOF
 }
 
@@ -84,14 +73,13 @@ need_cmd() {
 }
 
 confirm() {
-  prompt="$1"
   if [ "$YES" -eq 1 ]; then
     return 0
   fi
   if [ ! -t 0 ]; then
     die "interactive confirmation unavailable; rerun with --yes"
   fi
-  printf '%s [y/N] ' "$prompt" >&2
+  printf '%s [y/N] ' "$1" >&2
   read -r answer || exit 1
   case "$answer" in
     y|Y|yes|YES) ;;
@@ -100,8 +88,7 @@ confirm() {
 }
 
 app_version() {
-  app="$1"
-  plist="$app/Contents/Info.plist"
+  plist="$1/Contents/Info.plist"
   if [ ! -f "$plist" ]; then
     printf 'not installed\n'
     return
@@ -116,36 +103,34 @@ validate_local_paths() {
   fi
   mkdir -p "$STATE_ROOT"
   state_real="$(cd "$STATE_ROOT" && pwd -P)"
-  [ "$state_real" = "$home_real/.crosslink-beta-switch" ] || die "backup state root escaped HOME: $state_real"
+  [ "$state_real" = "$home_real/.crosslink-switch-independent" ] || die "backup state root escaped HOME: $state_real"
   if [ -L "$DATA_DIR" ]; then
     die "CrossLink data root must not be a symlink: $DATA_DIR"
   fi
   if [ -L "$APP_PATH" ]; then
     die "CrossLink app path must not be a symlink: $APP_PATH"
   fi
+  if [ -L "$LOCAL_DMG" ]; then
+    die "local DMG must not be a symlink: $LOCAL_DMG"
+  fi
 }
 
 wait_for_process_exit() {
-  name="$1"
   count=0
-  while pgrep -x "$name" >/dev/null 2>&1; do
+  while pgrep -x "$1" >/dev/null 2>&1; do
     count=$((count + 1))
-    if [ "$count" -ge 50 ]; then
-      return 1
-    fi
+    [ "$count" -lt 50 ] || return 1
     sleep 0.1
   done
 }
 
 wait_for_daemon_exit() {
-	count=0
-	while pgrep -f "$DAEMON_PROCESS_PATTERN" >/dev/null 2>&1; do
-		count=$((count + 1))
-		if [ "$count" -ge 150 ]; then
-			return 1
-		fi
-		sleep 0.1
-	done
+  count=0
+  while pgrep -f "$DAEMON_PROCESS_PATTERN" >/dev/null 2>&1; do
+    count=$((count + 1))
+    [ "$count" -lt 150 ] || return 1
+    sleep 0.1
+  done
 }
 
 quit_app() {
@@ -183,7 +168,6 @@ create_backup() {
   chmod 700 "$STATE_ROOT"
   BACKUP_DIR="$STATE_ROOT/$timestamp"
   mkdir -m 700 "$BACKUP_DIR"
-
   if [ -d "$DATA_DIR" ]; then
     log "Backing up $DATA_DIR"
     sudo ditto "$DATA_DIR" "$BACKUP_DIR/data"
@@ -192,11 +176,10 @@ create_backup() {
     log "Backing up $APP_PATH"
     sudo ditto "$APP_PATH" "$BACKUP_DIR/CrossLink.app"
   fi
-
   cat > "$BACKUP_DIR/manifest" <<EOF
 created_at=$timestamp
 previous_app_version=$(app_version "$APP_PATH")
-beta_version=$VERSION
+release_version=$VERSION
 EOF
   sudo chown -R "$(id -u):$(id -g)" "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR"
@@ -206,59 +189,36 @@ EOF
 }
 
 replace_app() {
-  source_app="$1"
   APP_STAGE="/Applications/.CrossLink.app.new.$$"
   sudo rm -rf "$APP_STAGE"
-  sudo ditto "$source_app" "$APP_STAGE"
+  sudo ditto "$1" "$APP_STAGE"
   verify_app_bundle "$APP_STAGE"
   sudo rm -rf "$APP_PATH"
   sudo mv "$APP_STAGE" "$APP_PATH"
   APP_STAGE=""
 }
 
-select_beta_dmg() {
-  if [ -n "$DMG_ARG" ]; then
-    [ -f "$DMG_ARG" ] || die "local DMG not found: $DMG_ARG"
-    [ ! -L "$DMG_ARG" ] || die "local DMG must not be a symlink: $DMG_ARG"
-    dmg="$DMG_ARG"
-    log "Using local DMG: $dmg"
-    return
-  fi
-  if [ -f "$LOCAL_BUILD_DMG" ] && [ ! -L "$LOCAL_BUILD_DMG" ]; then
-    dmg="$LOCAL_BUILD_DMG"
-    log "Using local build: $dmg"
-    return
-  fi
-  need_cmd gh
-  dmg="$TMP_DIR/$DMG_NAME"
-  log "Local DMG not found; downloading $DMG_NAME"
-  gh release download "v$VERSION" --repo "$REPOSITORY" --pattern "$DMG_NAME" --dir "$TMP_DIR" --clobber
-}
-
-install_beta() {
+install_build() {
   for command in awk shasum hdiutil ditto codesign file grep pgrep osascript open sudo; do
     need_cmd "$command"
   done
   [ "$(uname -s)" = "Darwin" ] || die "this script supports macOS only"
-  [ "$(uname -m)" = "arm64" ] || die "this Beta artifact supports Apple Silicon arm64 only"
+  [ "$(uname -m)" = "arm64" ] || die "this build supports Apple Silicon arm64 only"
   validate_local_paths
+  [ -f "$LOCAL_DMG" ] || die "local DMG not found: $LOCAL_DMG"
 
-  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/crosslink-beta.XXXXXX")"
-  MOUNT_POINT="$TMP_DIR/mount"
-  mkdir "$MOUNT_POINT"
-  select_beta_dmg
-
-  actual="$(shasum -a 256 "$dmg" | awk '{print $1}')"
+  actual="$(shasum -a 256 "$LOCAL_DMG" | awk '{print $1}')"
   [ "$actual" = "$DMG_SHA256" ] || die "DMG SHA-256 mismatch: got $actual"
 
-  log "Mounting and validating the Beta"
-  hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_POINT" "$dmg" >/dev/null
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/crosslink-independent.XXXXXX")"
+  MOUNT_POINT="$TMP_DIR/mount"
+  mkdir "$MOUNT_POINT"
+  log "Mounting and validating $LOCAL_DMG"
+  hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_POINT" "$LOCAL_DMG" >/dev/null
   verify_app_bundle "$MOUNT_POINT/CrossLink.app"
 
-  current="$(app_version "$APP_PATH")"
-  printf '\nInstalled version: %s\nBeta version:      %s\n' "$current" "$VERSION" >&2
-  confirm "Stop CrossLink, back up its app/data, and install the Beta?"
-
+  printf '\nInstalled version: %s\nNew version:       %s\n' "$(app_version "$APP_PATH")" "$VERSION" >&2
+  confirm "Stop CrossLink, back up its app/data, and install this build?"
   sudo -v
   quit_app
   stop_service
@@ -272,9 +232,11 @@ install_beta() {
 Installed CrossLink v$VERSION.
 Backup: $BACKUP_DIR
 
-The GUI should request administrator permission to install the new
-root-owned helper. After it starts, verify daemon_version=$VERSION in the
-Overview diagnostics. Roll back with:
+The GUI should request administrator permission to install the new helper.
+After it starts, the Overview page has independent switches for the public
+proxy, CorpLink, and OpenVPN. OpenVPN must be authenticated again.
+
+Roll back with:
   $0 rollback --backup "$BACKUP_DIR"
 EOF
 }
@@ -299,7 +261,7 @@ resolve_backup() {
 restore_previous_app() {
   backup_app="$BACKUP_DIR/CrossLink.app"
   if [ ! -d "$backup_app" ]; then
-    warn "backup contains no previous app; removing the Beta app"
+    warn "backup contains no previous app; removing the current app"
     sudo rm -rf "$APP_PATH"
     return
   fi
@@ -312,39 +274,35 @@ restore_previous_app() {
   APP_STAGE=""
 }
 
-rollback_beta() {
+rollback_build() {
   for command in ditto codesign pgrep osascript open sudo sed; do
     need_cmd "$command"
   done
   [ "$(uname -s)" = "Darwin" ] || die "this script supports macOS only"
   validate_local_paths
   resolve_backup
-
   previous="not installed"
   if [ -d "$BACKUP_DIR/CrossLink.app" ]; then
     previous="$(app_version "$BACKUP_DIR/CrossLink.app")"
   fi
   printf '\nCurrent version:  %s\nRestore version:  %s\nBackup:           %s\n' \
     "$(app_version "$APP_PATH")" "$previous" "$BACKUP_DIR" >&2
-  confirm "Stop the Beta and restore this backup?"
-
+  confirm "Stop CrossLink and restore this backup?"
   sudo -v
   quit_app
   stop_service
-
   timestamp="$(date +%Y%m%d-%H%M%S)"
   if [ -d "$DATA_DIR" ]; then
-    preserved="$BACKUP_DIR/beta-data-$timestamp"
-    log "Preserving current Beta data at $preserved"
+    preserved="$BACKUP_DIR/replaced-data-$timestamp"
+    log "Preserving current data at $preserved"
     mv "$DATA_DIR" "$preserved"
   fi
   if [ -d "$BACKUP_DIR/data" ]; then
-    log "Restoring pre-Beta data"
+    log "Restoring previous data"
     ditto "$BACKUP_DIR/data" "$DATA_DIR"
     chmod 700 "$DATA_DIR"
   fi
   restore_previous_app
-
   if [ -d "$APP_PATH" ]; then
     log "Launching restored CrossLink $(app_version "$APP_PATH")"
     open "$APP_PATH"
@@ -356,9 +314,10 @@ rollback_beta() {
 
 show_status() {
   printf 'Installed app version: %s\n' "$(app_version "$APP_PATH")"
+  printf 'Pinned build:          %s\n' "$VERSION"
+  printf 'Pinned DMG:            %s\n' "$LOCAL_DMG"
   if [ -f "$SERVICE_PLIST" ]; then
     printf 'Launch daemon plist:   %s\n' "$SERVICE_PLIST"
-    /usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$SERVICE_PLIST" 2>/dev/null || true
   else
     printf 'Launch daemon plist:   not installed\n'
   fi
@@ -366,11 +325,6 @@ show_status() {
     stat -f 'Privileged helper:      %Su:%Sg %Sp %N' "$PRIVILEGED_HELPER"
   else
     printf 'Privileged helper:      not installed\n'
-  fi
-  if pgrep -fl "crosslink-gui|$DAEMON_PROCESS_PATTERN" 2>/dev/null; then
-    :
-  else
-    printf 'CrossLink processes:    none\n'
   fi
   if [ -f "$STATE_ROOT/latest" ]; then
     printf 'Latest backup:          %s\n' "$(sed -n '1p' "$STATE_ROOT/latest")"
@@ -383,39 +337,24 @@ COMMAND="${1:-}"
 [ "$#" -gt 0 ] && shift || true
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --yes)
-      YES=1
-      ;;
+    --yes) YES=1 ;;
     --backup)
       shift
       [ "$#" -gt 0 ] || die "--backup requires a path"
       BACKUP_ARG="$1"
       ;;
-    --dmg)
-      shift
-      [ "$#" -gt 0 ] || die "--dmg requires a path"
-      DMG_ARG="$1"
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      die "unknown argument: $1"
-      ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1" ;;
   esac
   shift
 done
-if [ -n "$DMG_ARG" ] && [ "$COMMAND" != "install" ]; then
-  die "--dmg is valid only with install"
-fi
 if [ -n "$BACKUP_ARG" ] && [ "$COMMAND" != "rollback" ]; then
   die "--backup is valid only with rollback"
 fi
 
 case "$COMMAND" in
-  install) install_beta ;;
-  rollback) rollback_beta ;;
+  install) install_build ;;
+  rollback) rollback_build ;;
   status) show_status ;;
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;

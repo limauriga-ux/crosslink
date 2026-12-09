@@ -24,13 +24,16 @@ import (
 )
 
 const (
-	probeInterval         = 30 * time.Second
-	probeTimeout          = 5 * time.Second
-	probeFailureThreshold = 3
-	initialHandshakeGrace = 60 * time.Second
-	handshakeStaleAfter   = 5 * time.Minute
-	recentTrafficWindow   = 60 * time.Second
+	probeInterval             = 30 * time.Second
+	probeTimeout              = 5 * time.Second
+	probeFailureThreshold     = 3
+	initialHandshakeGrace     = 60 * time.Second
+	handshakeStaleAfter       = 5 * time.Minute
+	recentTrafficWindow       = 60 * time.Second
+	publicHealthProbeInterval = 60 * time.Second
 )
+
+var newCore = box.New
 
 // ConnectConfig contains the dynamic CorpLink configuration returned by the
 // selected gateway. sing-box owns system capture; this object configures only
@@ -93,13 +96,19 @@ type probeState struct {
 // CorpLink endpoint generation. Public proxy traffic remains alive while the
 // corporate endpoint reconnects.
 type Manager struct {
-	lifecycleMu sync.Mutex
-	mu          sync.Mutex
-	cfg         *appconfig.Config
-	runtime     *corpendpoint.Runtime
-	instance    *box.Box
-	cancelCore  context.CancelFunc
-	coreRunning atomic.Bool
+	lifecycleMu         sync.Mutex
+	mu                  sync.Mutex
+	cfg                 *appconfig.Config
+	runtime             *corpendpoint.Runtime
+	instance            *box.Box
+	cancelCore          context.CancelFunc
+	coreContext         context.Context
+	coreRunning         atomic.Bool
+	coreStartError      string   // guarded by lifecycleMu
+	publicEgressChecked bool     // guarded by lifecycleMu
+	publicEgressError   string   // guarded by lifecycleMu
+	publicHealthEpoch   uint64   // guarded by lifecycleMu
+	dnsEgressOutbounds  []string // guarded by lifecycleMu
 	// openVPN is guarded by lifecycleMu. Credentials exist only in daemon
 	// memory and are never exposed by status or serialized to disk.
 	openVPN *openVPNRuntimeConfig
@@ -108,21 +117,24 @@ type Manager struct {
 	openVPNChallengeURL     string
 	openVPNChallengeGraceID string
 
-	status          Status
-	reconnecting    bool
-	lastFollow      bool
-	lastValid       bool
-	lastRoutes      []string
-	lastDomains     []string
-	lastDNS         []netip.Addr
-	lastRx          int64
-	probe           probeState
-	proxySelections map[string]string
-	proxyDelays     proxyDelayStore
-	probeStop       chan struct{}
-	probeDone       chan struct{}
-	lastDeadAt      atomic.Int64
-	lastDeadWhy     atomic.Value
+	status              Status
+	reconnecting        bool
+	lastFollow          bool
+	lastValid           bool
+	lastRoutes          []string
+	lastDomains         []string
+	lastDNS             []netip.Addr
+	corporateDNSDomains []string
+	directDNSDomains    []string
+	directDNSServers    []netip.Addr
+	lastRx              int64
+	probe               probeState
+	proxySelections     map[string]string
+	proxyDelays         proxyDelayStore
+	probeStop           chan struct{}
+	probeDone           chan struct{}
+	lastDeadAt          atomic.Int64
+	lastDeadWhy         atomic.Value
 }
 
 func New(cfg *appconfig.Config) *Manager {
@@ -166,10 +178,9 @@ func (m *Manager) Connect(nodeName string, cc ConnectConfig) error {
 	m.lastRoutes = append([]string(nil), cc.SplitRoutes...)
 	m.lastDomains = append([]string(nil), cc.DomainSuffixes...)
 	m.lastDNS = append([]netip.Addr(nil), cc.WG.DNSServers...)
-	m.lastFollow = cc.FollowSplitRoutes
+	m.lastFollow = true
 	m.lastValid = true
-	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, !cc.FollowSplitRoutes)
-	policyStats := m.runtime.PolicyStats()
+	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
 
 	if m.instance == nil {
 		if err := m.startCoreLocked(); err != nil {
@@ -177,7 +188,8 @@ func (m *Manager) Connect(nodeName string, cc ConnectConfig) error {
 			return err
 		}
 	}
-	m.runtime.Adopt(device, m.lastRoutes, m.lastDomains, m.lastDNS, !cc.FollowSplitRoutes)
+	m.runtime.Adopt(device, m.lastRoutes, m.lastDomains, m.lastDNS, false)
+	policyStats := m.runtime.PolicyStats()
 	m.restartProbeLocked()
 
 	protocol := "UDP"
@@ -199,7 +211,7 @@ func (m *Manager) Connect(nodeName string, cc ConnectConfig) error {
 		ConnectedAt:                   time.Now().Unix(),
 		MixedAddr:                     m.mixedAddr(),
 		RouteModeKnown:                true,
-		FollowSplitRoutes:             cc.FollowSplitRoutes,
+		FollowSplitRoutes:             true,
 		CorporateRouteCount:           policyStats.EffectiveRoutes,
 		CorporateDomainCount:          policyStats.EffectiveDomains,
 		CorporateIgnoredPublicRoutes:  policyStats.IgnoredPublicRoutes,
@@ -211,7 +223,13 @@ func (m *Manager) Connect(nodeName string, cc ConnectConfig) error {
 	return nil
 }
 
-func (m *Manager) startCoreLocked() error {
+func (m *Manager) startCoreLocked() (startErr error) {
+	defer func() {
+		m.coreStartError = ""
+		if startErr != nil {
+			m.coreStartError = startErr.Error()
+		}
+	}()
 	if err := m.cfg.Validate(); err != nil {
 		return fmt.Errorf("validate core config: %w", err)
 	}
@@ -232,6 +250,14 @@ func (m *Manager) startCoreLocked() error {
 	if err != nil {
 		return err
 	}
+	m.runtime.SetCorporateDomainScope(compiled.corporateExactDomains, compiled.corporateDomainSuffixes)
+	m.corporateDNSDomains = append(append([]string(nil), compiled.corporateExactDomains...), compiled.corporateDomainSuffixes...)
+	m.directDNSDomains = append(append([]string(nil), compiled.directExactDomains...), compiled.directDomainSuffixes...)
+	m.directDNSServers = publicResolverAddresses()
+	m.dnsEgressOutbounds = append([]string(nil), compiled.dnsEgressOutbounds...)
+	if m.lastValid {
+		m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
+	}
 
 	registries := newRegistries(m.runtime)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -241,7 +267,7 @@ func (m *Manager) startCoreLocked() error {
 		cancel()
 		return fmt.Errorf("parse generated sing-box configuration: %w", err)
 	}
-	instance, err := box.New(box.Options{Context: ctx, Options: options})
+	instance, err := newCore(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		cancel()
 		return fmt.Errorf("create sing-box core: %w", err)
@@ -252,6 +278,7 @@ func (m *Manager) startCoreLocked() error {
 		return fmt.Errorf("start sing-box core: %w", err)
 	}
 	m.instance = instance
+	m.coreContext = ctx
 	m.applyProxySelectionsLocked()
 	if err := guardSystemCapture(m.cfg.Core.TUNEnabled, func() error {
 		return runStartupProbe(
@@ -262,12 +289,16 @@ func (m *Manager) startCoreLocked() error {
 		)
 	}, instance.Close); err != nil {
 		m.instance = nil
+		m.coreContext = nil
 		cancel()
 		return err
 	}
 	m.coreRunning.Store(true)
 	m.proxyDelays.clear()
 	m.cancelCore = cancel
+	m.publicHealthEpoch++
+	m.refreshSelectedPublicHealthLocked()
+	m.startSelectedPublicHealthLoopLocked()
 	log.Printf("[core] sing-box started: final=%s outbounds=%v tun=%v mixed=%s", compiled.defaultRoute, compiled.outboundTags, m.cfg.Core.TUNEnabled, m.mixedAddr())
 	return nil
 }
@@ -313,11 +344,92 @@ func guardSystemCapture(tunEnabled bool, probe func() error, closeCore func() er
 	return nil
 }
 
+func (m *Manager) resetPublicDNSPreferenceLocked() {
+	if m.coreContext == nil {
+		return
+	}
+	manager := service.FromContext[adapter.DNSTransportManager](m.coreContext)
+	if manager == nil || manager.Default() == nil {
+		return
+	}
+	manager.Default().Reset()
+}
+
+func (m *Manager) refreshSelectedPublicHealthLocked() {
+	m.publicEgressChecked = false
+	m.publicEgressError = ""
+	if m.instance == nil || m.coreContext == nil || !m.cfg.Core.TUNEnabled {
+		return
+	}
+	m.setSelectedPublicHealthLocked(runSelectedProxyProbe(
+		m.coreContext,
+		m.instance.Outbound(),
+		service.FromContext[adapter.DNSTransportManager](m.coreContext),
+		service.FromContext[adapter.DNSRouter](m.coreContext),
+	))
+}
+
+func (m *Manager) setSelectedPublicHealthLocked(err error) {
+	previousError := m.publicEgressError
+	m.publicEgressChecked = true
+	m.publicEgressError = ""
+	if err != nil {
+		m.publicEgressError = err.Error()
+		if previousError != m.publicEgressError {
+			log.Printf("[core] selected public outbound is degraded; core remains active: %v", err)
+		}
+	} else if previousError != "" {
+		log.Printf("[core] selected public outbound recovered")
+	}
+}
+
+func (m *Manager) startSelectedPublicHealthLoopLocked() {
+	if m.instance == nil || m.coreContext == nil || !m.cfg.Core.TUNEnabled {
+		return
+	}
+	instance := m.instance
+	ctx := m.coreContext
+	outboundManager := instance.Outbound()
+	transportManager := service.FromContext[adapter.DNSTransportManager](ctx)
+	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
+	probe := runSelectedProxyProbe
+	go func() {
+		ticker := time.NewTicker(publicHealthProbeInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			m.lifecycleMu.Lock()
+			if m.instance != instance {
+				m.lifecycleMu.Unlock()
+				return
+			}
+			epoch := m.publicHealthEpoch
+			m.lifecycleMu.Unlock()
+			err := probe(ctx, outboundManager, transportManager, dnsRouter)
+			m.lifecycleMu.Lock()
+			if m.instance != instance || m.publicHealthEpoch != epoch {
+				m.lifecycleMu.Unlock()
+				continue
+			}
+			m.setSelectedPublicHealthLocked(err)
+			m.lifecycleMu.Unlock()
+		}
+	}()
+}
+
 func (m *Manager) stopCoreLocked() error {
 	instance := m.instance
 	cancel := m.cancelCore
 	m.instance = nil
 	m.coreRunning.Store(false)
+	m.publicHealthEpoch++
+	m.coreContext = nil
+	m.publicEgressChecked = false
+	m.publicEgressError = ""
 	m.cancelCore = nil
 	m.clearOpenVPNChallengeLocked()
 	var err error
@@ -379,6 +491,26 @@ func (m *Manager) Reload(cfg *appconfig.Config) error {
 	return nil
 }
 
+// DisconnectCorpLink removes only the corporate endpoint generation. The
+// sing-box TUN, public proxy graph, and active OpenVPN endpoint stay alive.
+func (m *Manager) DisconnectCorpLink() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	m.stopProbeLocked()
+	m.runtime.Deactivate()
+	m.mu.Lock()
+	m.status = Status{}
+	m.reconnecting = false
+	m.mu.Unlock()
+	m.lastRoutes = nil
+	m.lastDomains = nil
+	m.lastDNS = nil
+	m.lastValid = false
+	return nil
+}
+
+// Disconnect shuts down the unified core during daemon shutdown or test cleanup.
+// User-facing CorpLink disconnects must call DisconnectCorpLink instead.
 func (m *Manager) Disconnect() error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
@@ -428,22 +560,22 @@ func (m *Manager) SetReconnecting(value bool) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) SetFollowSplitRoutes(value bool) {
+func (m *Manager) SetFollowSplitRoutes(_ bool) {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
-	m.lastFollow = value
+	m.lastFollow = true
 	m.lastValid = true
-	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, !value)
+	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
 	policyStats := m.runtime.PolicyStats()
 	m.mu.Lock()
 	m.status.RouteModeKnown = true
-	m.status.FollowSplitRoutes = value
+	m.status.FollowSplitRoutes = true
 	m.status.CorporateRouteCount = policyStats.EffectiveRoutes
 	m.status.CorporateDomainCount = policyStats.EffectiveDomains
 	m.status.CorporateIgnoredPublicRoutes = policyStats.IgnoredPublicRoutes
 	m.status.CorporateIgnoredPublicDomains = policyStats.IgnoredPublicSuffixes
 	m.mu.Unlock()
-	log.Printf("[core] corporate route mode updated: split=%v routes=%d domains=%d ignored_public_routes=%d ignored_public_suffixes=%d", value, policyStats.EffectiveRoutes, policyStats.EffectiveDomains, policyStats.IgnoredPublicRoutes, policyStats.IgnoredPublicSuffixes)
+	log.Printf("[core] corporate routing fixed to enterprise-only split mode: routes=%d domains=%d ignored_public_routes=%d ignored_public_domains=%d", policyStats.EffectiveRoutes, policyStats.EffectiveDomains, policyStats.IgnoredPublicRoutes, policyStats.IgnoredPublicSuffixes)
 }
 
 func (m *Manager) UpdateSplitRoutes(routes, domains []string) {
@@ -451,7 +583,7 @@ func (m *Manager) UpdateSplitRoutes(routes, domains []string) {
 	defer m.lifecycleMu.Unlock()
 	m.lastRoutes = append([]string(nil), routes...)
 	m.lastDomains = append([]string(nil), domains...)
-	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, !m.lastFollow)
+	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
 	policyStats := m.runtime.PolicyStats()
 	m.mu.Lock()
 	m.status.CorporateRouteCount = policyStats.EffectiveRoutes
@@ -465,6 +597,45 @@ func (m *Manager) LastFollowSplitRoutes() (followSplitRoutes, ok bool) {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	return m.lastFollow, m.lastValid
+}
+
+// CorporateDNSPolicy returns explicit CORP domains and suffixes with active
+// enterprise resolvers. Server-pushed public domains are deliberately absent.
+func (m *Manager) CorporateDNSPolicy() (domains []string, servers []netip.Addr, active bool) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	m.mu.Lock()
+	connected := m.status.Connected
+	m.mu.Unlock()
+	if !connected || len(m.corporateDNSDomains) == 0 || len(m.lastDNS) == 0 {
+		return nil, nil, false
+	}
+	return append([]string(nil), m.corporateDNSDomains...), append([]netip.Addr(nil), m.lastDNS...), true
+}
+
+// DirectDNSPolicy returns explicit DIRECT domains with physical public
+// resolvers. Exact DIRECT names override broader enterprise split-DNS suffixes.
+func (m *Manager) DirectDNSPolicy() (domains []string, servers []netip.Addr, active bool) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.instance == nil || len(m.directDNSDomains) == 0 || len(m.directDNSServers) == 0 {
+		return nil, nil, false
+	}
+	return append([]string(nil), m.directDNSDomains...), append([]netip.Addr(nil), m.directDNSServers...), true
+}
+
+func publicResolverAddresses() []netip.Addr {
+	servers := make([]netip.Addr, 0, len(appconfig.BootstrapDNSServers()))
+	for _, raw := range appconfig.BootstrapDNSServers() {
+		host, _, err := net.SplitHostPort(raw)
+		if err != nil {
+			continue
+		}
+		if address, err := netip.ParseAddr(host); err == nil {
+			servers = append(servers, address.Unmap())
+		}
+	}
+	return servers
 }
 
 func (m *Manager) GetStats() wgdevice.Stats {

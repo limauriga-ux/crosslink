@@ -159,7 +159,7 @@ func TestDomesticRoutingAdversarialPriorityMatrix(t *testing.T) {
 	}
 }
 
-func TestDomesticRoutingAdversarialSystemProtectionWins(t *testing.T) {
+func TestPublicServerClaimCannotOverrideExplicitProfileRoute(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, ".crosslink", "test")
@@ -192,12 +192,12 @@ func TestDomesticRoutingAdversarialSystemProtectionWins(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Disconnect() })
 
 	decision := selectAdversarialRoute(manager.instance.Router(), domainMetadata("www.xiaohongshu.com"), "Proxy")
-	if decision.index != 2 || decision.actionType != C.RuleActionTypeRoute || decision.action != "route(corp)" {
-		t.Fatalf("system protection decision = %+v", decision)
+	if decision.index != 3 || decision.actionType != C.RuleActionTypeRoute || decision.action != "route(Proxy)" {
+		t.Fatalf("public claim decision = %+v", decision)
 	}
 }
 
-func TestMixedInboundProfileRuleOverridesCorporateClaim(t *testing.T) {
+func TestMixedInboundIgnoresUndeclaredCorporateClaim(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, ".crosslink", "test")
@@ -239,8 +239,8 @@ func TestMixedInboundProfileRuleOverridesCorporateClaim(t *testing.T) {
 	unlisted := domainMetadata("git.corp.example")
 	unlisted.Inbound = mixedInboundTag
 	decision = selectAdversarialRoute(manager.instance.Router(), unlisted, "Proxy")
-	if decision.index != 3 || decision.actionType != C.RuleActionTypeRoute || decision.action != "route(corp)" {
-		t.Fatalf("Mixed corporate fallback decision = %+v", decision)
+	if decision.index != -1 || decision.actionType != "final" || decision.action != "route(Proxy)" {
+		t.Fatalf("undeclared corporate claim decision = %+v", decision)
 	}
 }
 

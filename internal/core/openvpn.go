@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -138,7 +139,7 @@ func (m *Manager) syncOpenVPNClaimsLocked() {
 		m.runtime.SetOpenVPNClaims(nil, nil)
 		return
 	}
-	m.runtime.SetOpenVPNClaims(m.openVPN.profile.Routes, m.openVPN.profile.Domains)
+	m.runtime.SetOpenVPNClaims(enterpriseSplitRoutes(m.openVPN.profile.Routes), m.openVPN.profile.Domains)
 }
 
 func (m *Manager) ConnectOpenVPN(profile openvpnprofile.Profile, username, password string) error {
@@ -261,6 +262,58 @@ func (m *Manager) finalizeOpenVPNStatus(status OpenVPNStatus) OpenVPNStatus {
 		m.graceOpenVPNChallengeLocked(status.Challenge.ID)
 	}
 	return status
+}
+
+// OpenVPNDNSPolicy returns only domains explicitly declared by the managed
+// Profile. Static and currently pushed resolver addresses are accepted, but
+// pushed search domains never expand the ownership boundary.
+func (m *Manager) OpenVPNDNSPolicy() (domains []string, servers []netip.Addr, active bool) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.openVPN == nil || len(m.openVPN.profile.Domains) == 0 {
+		return nil, nil, false
+	}
+	endpoint, err := m.openVPNEndpointLocked()
+	if err != nil {
+		return nil, nil, false
+	}
+	return compileOpenVPNDNSPolicy(m.openVPN.profile, endpoint.OpenVPNStatus())
+}
+
+func compileOpenVPNDNSPolicy(profile openvpnprofile.Profile, status adapter.OpenVPNStatus) (domains []string, servers []netip.Addr, active bool) {
+	if status.State != adapter.OpenVPNStateConnected || len(profile.Domains) == 0 {
+		return nil, nil, false
+	}
+	seen := make(map[netip.Addr]struct{})
+	for _, raw := range profile.DNSServers {
+		server, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		server = server.Unmap()
+		if _, exists := seen[server]; exists {
+			continue
+		}
+		seen[server] = struct{}{}
+		servers = append(servers, server)
+	}
+	if status.TunnelInfo != nil {
+		for _, server := range status.TunnelInfo.DNS {
+			server = server.Unmap()
+			if !server.IsValid() {
+				continue
+			}
+			if _, exists := seen[server]; exists {
+				continue
+			}
+			seen[server] = struct{}{}
+			servers = append(servers, server)
+		}
+	}
+	if len(servers) == 0 {
+		return nil, nil, false
+	}
+	return append([]string(nil), profile.Domains...), servers, true
 }
 
 func (m *Manager) CompleteOpenVPNChallenge(challengeID, username, password, secret string) error {

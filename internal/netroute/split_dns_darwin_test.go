@@ -1,0 +1,198 @@
+//go:build darwin
+
+package netroute
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func useSplitDNSTestDir(t *testing.T) (string, *int) {
+	t.Helper()
+	previousDir := splitDNSResolverDir
+	previousFlush := flushSplitDNSCache
+	previousPending := splitDNSFlushPending
+	dir := t.TempDir()
+	flushes := 0
+	splitDNSFlushPending = false
+	splitDNSResolverDir = dir
+	flushSplitDNSCache = func() error {
+		flushes++
+		return nil
+	}
+	t.Cleanup(func() {
+		splitDNSResolverDir = previousDir
+		flushSplitDNSCache = previousFlush
+		splitDNSFlushPending = previousPending
+	})
+	return dir, &flushes
+}
+
+func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
+	dir, flushes := useSplitDNSTestDir(t)
+	legacy := []byte("nameserver 10.140.1.88\nport 53\ntimeout 2\n")
+	if err := os.WriteFile(filepath.Join(dir, "stepos.com"), legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	custom := []byte("nameserver 192.0.2.53\n")
+	if err := os.WriteFile(filepath.Join(dir, "custom.example"), custom, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	policies := map[string][]netip.Addr{
+		".stepos.com.":    {netip.MustParseAddr("10.140.1.88")},
+		"stepfun-inc.com": {netip.MustParseAddr("10.142.5.21"), netip.MustParseAddr("10.142.5.20")},
+	}
+	if err := SyncManagedSplitDNS(policies); err != nil {
+		t.Fatal(err)
+	}
+	if *flushes != 1 {
+		t.Fatalf("flushes = %d, want 1", *flushes)
+	}
+	installed, err := os.ReadFile(filepath.Join(dir, "stepos.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(installed), splitDNSMarker) || !strings.Contains(string(installed), "nameserver 10.140.1.88") {
+		t.Fatalf("installed resolver = %q", installed)
+	}
+	if preserved, err := os.ReadFile(filepath.Join(dir, "custom.example")); err != nil || string(preserved) != string(custom) {
+		t.Fatalf("custom resolver changed: content=%q err=%v", preserved, err)
+	}
+
+	if err := SyncManagedSplitDNS(policies); err != nil {
+		t.Fatal(err)
+	}
+	if *flushes != 1 {
+		t.Fatalf("unchanged policy flushed cache: %d", *flushes)
+	}
+
+	delete(policies, ".stepos.com.")
+	if err := SyncManagedSplitDNS(policies); err != nil {
+		t.Fatal(err)
+	}
+	if *flushes != 2 {
+		t.Fatalf("stale removal flushes = %d, want 2", *flushes)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "stepos.com")); !os.IsNotExist(err) {
+		t.Fatalf("stale managed resolver still exists: %v", err)
+	}
+	if preserved, err := os.ReadFile(filepath.Join(dir, "custom.example")); err != nil || string(preserved) != string(custom) {
+		t.Fatalf("custom resolver removed: content=%q err=%v", preserved, err)
+	}
+}
+
+func TestSyncManagedSplitDNSRetriesFailedCacheFlush(t *testing.T) {
+	useSplitDNSTestDir(t)
+	attempts := 0
+	flushSplitDNSCache = func() error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("temporary failure")
+		}
+		return nil
+	}
+	policy := map[string][]netip.Addr{"corp.example": {netip.MustParseAddr("10.0.0.53")}}
+	if err := SyncManagedSplitDNS(policy); err == nil || !strings.Contains(err.Error(), "temporary failure") {
+		t.Fatalf("first error = %v", err)
+	}
+	if err := SyncManagedSplitDNS(policy); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if err := SyncManagedSplitDNS(policy); err != nil {
+		t.Fatalf("unchanged: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("unchanged policy retried successful flush: %d", attempts)
+	}
+}
+
+func TestSyncManagedSplitDNSRejectsConflictsSymlinksAndPublicSuffixes(t *testing.T) {
+	dir, flushes := useSplitDNSTestDir(t)
+	conflictPath := filepath.Join(dir, "stepos.com")
+	conflict := []byte("nameserver 192.0.2.53\n")
+	if err := os.WriteFile(conflictPath, conflict, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policy := map[string][]netip.Addr{"stepos.com": {netip.MustParseAddr("10.140.1.88")}}
+	if err := SyncManagedSplitDNS(policy); err == nil || !strings.Contains(err.Error(), "not managed") {
+		t.Fatalf("conflict error = %v", err)
+	}
+	if current, err := os.ReadFile(conflictPath); err != nil || string(current) != string(conflict) {
+		t.Fatalf("conflicting resolver changed: content=%q err=%v", current, err)
+	}
+	if *flushes != 0 {
+		t.Fatalf("conflict flushed cache: %d", *flushes)
+	}
+
+	if err := os.Remove(conflictPath); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("nameserver 192.0.2.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, conflictPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncManagedSplitDNS(policy); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlink error = %v", err)
+	}
+
+	if err := SyncManagedSplitDNS(map[string][]netip.Addr{"com": {netip.MustParseAddr("10.140.1.88")}}); err == nil || !strings.Contains(err.Error(), "public suffix") {
+		t.Fatalf("public suffix error = %v", err)
+	}
+}
+
+func TestSyncManagedSplitDNSRejectsResolverFileSymlink(t *testing.T) {
+	dir, flushes := useSplitDNSTestDir(t)
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("do not replace"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "corp.example")); err != nil {
+		t.Fatal(err)
+	}
+	err := SyncManagedSplitDNS(map[string][]netip.Addr{"corp.example": {netip.MustParseAddr("10.0.0.53")}})
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("error = %v", err)
+	}
+	content, readErr := os.ReadFile(target)
+	if readErr != nil || string(content) != "do not replace" {
+		t.Fatalf("target content = %q, error = %v", content, readErr)
+	}
+	if *flushes != 0 {
+		t.Fatalf("flushes = %d, want 0", *flushes)
+	}
+}
+
+func TestSyncManagedSplitDNSRejectsResolverDirectorySymlink(t *testing.T) {
+	previousDir := splitDNSResolverDir
+	previousFlush := flushSplitDNSCache
+	t.Cleanup(func() {
+		splitDNSResolverDir = previousDir
+		flushSplitDNSCache = previousFlush
+	})
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "resolver")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	splitDNSResolverDir = link
+	flushSplitDNSCache = func() error { return nil }
+	err := SyncManagedSplitDNS(map[string][]netip.Addr{"corp.example": {netip.MustParseAddr("10.0.0.53")}})
+	if err == nil || !strings.Contains(err.Error(), "not a real directory") {
+		t.Fatalf("error = %v", err)
+	}
+	entries, readErr := os.ReadDir(target)
+	if readErr != nil || len(entries) != 0 {
+		t.Fatalf("target entries = %v, error = %v", entries, readErr)
+	}
+}

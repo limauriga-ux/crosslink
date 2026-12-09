@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +29,7 @@ import (
 	"github.com/limauriga-ux/crosslink/internal/wgdevice"
 )
 
-var sessionPath = filepath.Join(os.Getenv("HOME"), ".crosslink", "corplink_session.json")
+const sessionPath = "/Users/moonshot/.crosslink/corplink_session.json"
 
 // TestTCPNodeThroughput connects to a real TCP VPN node (Protocol=1) via the
 // WireGuard userspace device and downloads a test payload. It asserts that

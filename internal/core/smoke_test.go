@@ -126,3 +126,42 @@ func TestEmbeddedCoreMixedInboundExplicitRuleOverridesCorporateClaim(t *testing.
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
 	}
 }
+func TestDisconnectCorpLinkKeepsPublicCoreAndOpenVPN(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := appconfig.DefaultConfig()
+	if err := cfg.BindConfigPath(filepath.Join(home, ".crosslink", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Core.Profile = ""
+	cfg.Core.Rules = ""
+	cfg.Core.DomesticDirect = false
+	cfg.Core.TUNEnabled = false
+	cfg.Core.MixedPort = 0
+	manager := New(cfg)
+	if err := manager.ConnectOpenVPN(openVPNCompileProfile(t), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Disconnect()
+	previous := manager.instance
+	manager.runtime.UpdateRoutes([]string{"10.99.0.0/16"}, []string{"internal.example"}, nil, false)
+	manager.mu.Lock()
+	manager.status.Connected = true
+	manager.status.NodeName = "company-node"
+	manager.mu.Unlock()
+
+	if err := manager.DisconnectCorpLink(); err != nil {
+		t.Fatal(err)
+	}
+	status := manager.GetStatus()
+	if status.Connected || status.NodeName != "" || manager.instance != previous || !manager.coreRunning.Load() {
+		t.Fatalf("public core changed after company disconnect: status=%+v same=%v", status, manager.instance == previous)
+	}
+	openVPN := manager.OpenVPNStatus()
+	if !openVPN.Active || openVPN.State == "disconnected" {
+		t.Fatalf("OpenVPN status after company disconnect = %+v", openVPN)
+	}
+	if decision := selectAdversarialRoute(manager.instance.Router(), domainMetadata("git.corp.example"), directTag); decision.action != "route(openvpn-enterprise)" {
+		t.Fatalf("OpenVPN route changed after company disconnect: %+v", decision)
+	}
+}

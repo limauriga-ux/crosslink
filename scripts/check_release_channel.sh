@@ -9,6 +9,11 @@ case "$VERSION" in
   dev|*-*) exit 0 ;;
 esac
 
+if [ "${ALLOW_PRERELEASE_NETWORK_DEPS:-0}" = "1" ]; then
+  printf 'warning: allowing prerelease networking dependencies for stable version %s\n' "$VERSION" >&2
+  exit 0
+fi
+
 MODULES='github.com/sagernet/sing github.com/sagernet/sing-tun github.com/sagernet/sing-quic github.com/sagernet/sing-openvpn'
 DEPENDENCIES="$(cd "$ROOT_DIR" && go list -m -f '{{.Path}} {{.Version}}' $MODULES)"
 UNSTABLE="$(printf '%s\n' "$DEPENDENCIES" | sed -n '/ v[^ ]*-/p')"

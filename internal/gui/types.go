@@ -303,24 +303,30 @@ type VPNStatusResult struct {
 
 	// Diagnostics mirrored from daemonipc.VPNStatusDTO so the GUI can surface
 	// probe/reconnect health without reading the root-owned daemon log.
-	DaemonVersion        string   `json:"daemon_version,omitempty"`
-	CoreRunning          bool     `json:"core_running,omitempty"`
-	TUNEnabled           bool     `json:"tun_enabled,omitempty"`
-	ProxyAvailable       bool     `json:"proxy_available,omitempty"`
-	PublicProxyEnabled   bool     `json:"public_proxy_enabled,omitempty"`
-	PublicDefault        string   `json:"public_default,omitempty"`
-	PublicSelected       string   `json:"public_selected,omitempty"`
-	PublicSelectedType   string   `json:"public_selected_type,omitempty"`
-	PublicChain          []string `json:"public_chain,omitempty"`
-	SystemTUNInterface   string   `json:"system_tun_interface,omitempty"`
-	ExternalTUNs         []string `json:"external_tuns,omitempty"`
-	CompatibleTUNs       []string `json:"compatible_tuns,omitempty"`
-	PublicRouteConflicts []string `json:"public_route_conflicts,omitempty"`
-	DNSMode              string   `json:"dns_mode,omitempty"`
-	DNSServers           []string `json:"dns_servers,omitempty"`
-	DNSProtected         bool     `json:"dns_protected"`
-	DomesticDirect       bool     `json:"domestic_direct"`
-	DomesticRuleSets     []string `json:"domestic_rule_sets,omitempty"`
+	DaemonVersion             string   `json:"daemon_version,omitempty"`
+	CoreRunning               bool     `json:"core_running,omitempty"`
+	CoreStartError            string   `json:"core_start_error,omitempty"`
+	TUNEnabled                bool     `json:"tun_enabled,omitempty"`
+	ProxyAvailable            bool     `json:"proxy_available,omitempty"`
+	PublicProxyEnabled        bool     `json:"public_proxy_enabled,omitempty"`
+	PublicProxySwitch         bool     `json:"public_proxy_switch"`
+	PublicDefault             string   `json:"public_default,omitempty"`
+	PublicSelected            string   `json:"public_selected,omitempty"`
+	PublicSelectedType        string   `json:"public_selected_type,omitempty"`
+	PublicSelectedHealthKnown bool     `json:"public_selected_health_known,omitempty"`
+	PublicSelectedHealthy     bool     `json:"public_selected_healthy,omitempty"`
+	PublicSelectedError       string   `json:"public_selected_error,omitempty"`
+	DNSEgressOutbounds        []string `json:"dns_egress_outbounds,omitempty"`
+	PublicChain               []string `json:"public_chain,omitempty"`
+	SystemTUNInterface        string   `json:"system_tun_interface,omitempty"`
+	ExternalTUNs              []string `json:"external_tuns,omitempty"`
+	CompatibleTUNs            []string `json:"compatible_tuns,omitempty"`
+	PublicRouteConflicts      []string `json:"public_route_conflicts,omitempty"`
+	DNSMode                   string   `json:"dns_mode,omitempty"`
+	DNSServers                []string `json:"dns_servers,omitempty"`
+	DNSProtected              bool     `json:"dns_protected"`
+	DomesticDirect            bool     `json:"domestic_direct"`
+	DomesticRuleSets          []string `json:"domestic_rule_sets,omitempty"`
 
 	ProbeCycles              int64  `json:"probe_cycles,omitempty"`
 	ProbeFailures            int64  `json:"probe_failures,omitempty"`

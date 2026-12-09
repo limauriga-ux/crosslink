@@ -22,7 +22,7 @@ func TestOpenVPNStatusDTOCopiesChallengeWithoutCredentials(t *testing.T) {
 		Active:     true,
 		State:      "auth-pending",
 		IPv4:       []string{netip.MustParsePrefix("10.8.0.2/24").String()},
-		DNS:        []string{"10.20.0.53"},
+		DNS:        []string{"10.140.1.88"},
 		Challenge: &vpnpkg.OpenVPNChallenge{
 			ID: "challenge", Kind: "secret", Username: "employee", Message: "OTP", URLAllowed: true, Deadline: deadline,
 		},
@@ -32,6 +32,50 @@ func TestOpenVPNStatusDTOCopiesChallengeWithoutCredentials(t *testing.T) {
 	}
 	if status.Challenge == nil || status.Challenge.ID != "challenge" || status.Challenge.Username != "employee" || !status.Challenge.URLAllowed || status.Challenge.Deadline != deadline {
 		t.Fatalf("challenge = %+v", status.Challenge)
+	}
+}
+
+func TestUsesCorplinkControlNetwork(t *testing.T) {
+	for _, action := range []string{
+		daemonipc.ActionDiscover,
+		daemonipc.ActionLoginMethods,
+		daemonipc.ActionSendCode,
+		daemonipc.ActionVerifyCode,
+		daemonipc.ActionLoginPassword,
+		daemonipc.ActionGetQRCode,
+		daemonipc.ActionPollQR,
+		daemonipc.ActionLogout,
+		daemonipc.ActionListNodes,
+		daemonipc.ActionPingNodes,
+		daemonipc.ActionPingSingle,
+		daemonipc.ActionConnect,
+	} {
+		if !usesCorplinkControlNetwork(action) {
+			t.Errorf("action %q does not refresh the physical client", action)
+		}
+	}
+	for _, action := range []string{daemonipc.ActionStatus, daemonipc.ActionOpenVPNStatus, daemonipc.ActionDisconnect} {
+		if usesCorplinkControlNetwork(action) {
+			t.Errorf("action %q unexpectedly refreshes the physical client", action)
+		}
+	}
+}
+
+func TestMergeEnterpriseSplitDNSPolicyLaterExplicitPolicyWins(t *testing.T) {
+	corpDNS := netip.MustParseAddr("10.142.5.20")
+	openVPNDNS := netip.MustParseAddr("10.140.1.88")
+	policies := make(map[string][]netip.Addr)
+	mergeEnterpriseSplitDNSPolicy(policies, []string{"stepos.com", "corp.example"}, []netip.Addr{corpDNS})
+	mergeEnterpriseSplitDNSPolicy(policies, []string{"stepos.com", "ovpn.example"}, []netip.Addr{openVPNDNS})
+
+	if got := policies["stepos.com"]; len(got) != 1 || got[0] != openVPNDNS {
+		t.Fatalf("overlap policy = %v, want OpenVPN %s", got, openVPNDNS)
+	}
+	if got := policies["corp.example"]; len(got) != 1 || got[0] != corpDNS {
+		t.Fatalf("CorpLink-only policy = %v", got)
+	}
+	if got := policies["ovpn.example"]; len(got) != 1 || got[0] != openVPNDNS {
+		t.Fatalf("OpenVPN-only policy = %v", got)
 	}
 }
 

@@ -69,17 +69,17 @@ func TestOpenVPNLoopbackLifecycle(t *testing.T) {
 	if !status.Active || status.ProfileName != clientProfile.Name || status.Server == "" || status.Network != "tcp" {
 		t.Fatalf("connected status = %+v", status)
 	}
-	if len(status.IPv4) != 1 || len(status.DNS) != 1 || status.DNS[0] != "10.20.0.53" {
+	if len(status.IPv4) != 1 || len(status.DNS) != 1 || status.DNS[0] != "10.140.1.88" {
 		t.Fatalf("pushed tunnel info = %+v", status)
 	}
 
 	ipDecision := selectAdversarialRoute(manager.instance.Router(), ipMetadata("10.20.1.10"), directTag)
-	if ipDecision.action != "route(openvpn-enterprise)" {
-		t.Fatalf("pushed route decision = %+v", ipDecision)
+	if ipDecision.action != "route(direct)" {
+		t.Fatalf("server-pushed route escaped explicit Profile boundary: %+v", ipDecision)
 	}
 	domainDecision := selectAdversarialRoute(manager.instance.Router(), domainMetadata("api.corp.example"), directTag)
-	if domainDecision.action != "route(openvpn-enterprise)" {
-		t.Fatalf("pushed domain decision = %+v", domainDecision)
+	if domainDecision.action != "route(direct)" {
+		t.Fatalf("server-pushed domain escaped explicit Profile boundary: %+v", domainDecision)
 	}
 
 	if err := manager.DisconnectOpenVPN(); err != nil {
@@ -117,7 +117,7 @@ func startLoopbackOpenVPNServer(t *testing.T, port uint16, caPEM, serverCertPEM,
 			"data_ciphers": []string{"AES-256-GCM"},
 			"push": map[string]any{
 				"routes":         []string{"10.20.0.0/16"},
-				"dns":            []string{"10.20.0.53"},
+				"dns":            []string{"10.140.1.88"},
 				"search_domains": []string{"corp.example"},
 			},
 		}},

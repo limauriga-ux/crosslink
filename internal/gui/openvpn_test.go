@@ -17,7 +17,7 @@ func TestOpenVPNStatusResultMapsChallengeAndArrays(t *testing.T) {
 		Active:     true,
 		State:      "auth-pending",
 		IPv4:       []string{"10.8.0.2/24"},
-		DNS:        []string{"10.20.0.53"},
+		DNS:        []string{"10.140.1.88"},
 		Challenge: &daemonipc.OpenVPNChallengeDTO{
 			ID: "challenge", Kind: "open-url", URL: "https://login.example/", Deadline: 1234,
 		},

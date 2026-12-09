@@ -1,14 +1,20 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 )
 
 func TestProxyGroupsAndSelection(t *testing.T) {
@@ -129,5 +135,151 @@ func TestURLTestProxyGroupRecordsDelay(t *testing.T) {
 	}
 	if len(groups) != 1 || len(groups[0].Items) != 1 || groups[0].Items[0].DelayMs < 0 {
 		t.Fatalf("groups after speed test = %+v", groups)
+	}
+}
+
+func offlineSelectionConfig(t *testing.T) *appconfig.Config {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := appconfig.DefaultConfig()
+	cfg.Core.Profile = filepath.Join(dir, "profile.json")
+	cfg.Core.StateFile = filepath.Join(dir, "state.json")
+	cfg.Core.Rules = ""
+	cfg.Core.DomesticDirect = false
+	cfg.Core.TUNEnabled = false
+	cfg.Core.MixedPort = 0
+	if err := os.WriteFile(cfg.Core.Profile, []byte(`{
+		"outbounds": [
+			{"type":"socks","tag":"edge-a","server":"127.0.0.1","server_port":1},
+			{"type":"socks","tag":"edge-b","server":"127.0.0.1","server_port":2},
+			{"type":"socks","tag":"edge-c","server":"127.0.0.1","server_port":3},
+			{"type":"selector","tag":"Proxy","outbounds":["edge-a","edge-b","edge-c"],"default":"edge-a"}
+		],
+		"route":{"final":"Proxy"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestSelectedProxyFailureKeepsCoreAndSelectionCanRecoverHealth(t *testing.T) {
+	cfg := offlineSelectionConfig(t)
+	cfg.Core.TUNEnabled = true
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			cfg.DirectOutbound.Interface = iface.Name
+			break
+		}
+	}
+	if cfg.DirectOutbound.Interface == "" {
+		t.Fatal("no loopback interface for isolated core test")
+	}
+	originalNew, originalStartupProbe, originalSelectedProbe := newCore, runStartupProbe, runSelectedProxyProbe
+	t.Cleanup(func() {
+		newCore = originalNew
+		runStartupProbe = originalStartupProbe
+		runSelectedProxyProbe = originalSelectedProbe
+	})
+	// Keep the actual outbound graph and lifecycle, but never create an inbound
+	// (especially a privileged system TUN) during this isolated test.
+	newCore = func(options box.Options) (*box.Box, error) {
+		options.Options.Inbounds = nil
+		return box.New(options)
+	}
+	dnsProbes := 0
+	runStartupProbe = func(context.Context, adapter.OutboundManager, adapter.DNSTransportManager, adapter.DNSRouter) error {
+		dnsProbes++
+		return nil
+	}
+	var selectedProbes []string
+	runSelectedProxyProbe = func(_ context.Context, outbounds adapter.OutboundManager, _ adapter.DNSTransportManager, _ adapter.DNSRouter) error {
+		selected := outbounds.Default().(adapter.OutboundGroup).Now()
+		selectedProbes = append(selectedProbes, selected)
+		if selected != "edge-c" {
+			return errors.New("unreachable " + selected)
+		}
+		return nil
+	}
+	manager := New(cfg)
+	t.Cleanup(func() { _ = manager.Disconnect() })
+	if err := manager.Start(); err != nil {
+		t.Fatal(err)
+	}
+	initialInstance := manager.instance
+	status := manager.PublicProxyStatus()
+	if !status.CoreRunning || !status.SelectedHealthKnown || status.SelectedHealthy || !strings.Contains(status.SelectedError, "unreachable edge-a") {
+		t.Fatalf("degraded startup status = %+v", status)
+	}
+	for _, choice := range [][2]string{{"missing", "edge-b"}, {"edge-a", "edge-b"}, {"Proxy", "missing"}} {
+		if err := manager.SelectProxy(choice[0], choice[1]); err == nil {
+			t.Fatalf("invalid choice accepted: %v", choice)
+		}
+	}
+	if len(selectedProbes) != 1 {
+		t.Fatalf("invalid selections reprobed: %v", selectedProbes)
+	}
+	if err := manager.SelectProxy("Proxy", "edge-b"); err != nil {
+		t.Fatal(err)
+	}
+	if selected := loadProxySelections(cfg)["Proxy"]; selected != "edge-b" {
+		t.Fatalf("saved degraded selection = %q", selected)
+	}
+	if status := manager.PublicProxyStatus(); !status.CoreRunning || status.SelectedHealthy || !strings.Contains(status.SelectedError, "unreachable edge-b") {
+		t.Fatalf("degraded selection status = %+v", status)
+	}
+	if err := manager.SelectProxy("Proxy", "edge-c"); err != nil {
+		t.Fatal(err)
+	}
+	if manager.instance != initialInstance || dnsProbes != 1 {
+		t.Fatalf("selection rebuilt core: same=%v dnsProbes=%d", manager.instance == initialInstance, dnsProbes)
+	}
+	if strings.Join(selectedProbes, ",") != "edge-a,edge-b,edge-c" {
+		t.Fatalf("selected probes = %v", selectedProbes)
+	}
+	if status := manager.PublicProxyStatus(); !status.CoreRunning || !status.SelectedHealthy || status.SelectedError != "" || status.SelectedOutbound != "edge-c" {
+		t.Fatalf("recovered status = %+v", status)
+	}
+}
+
+func TestProxySelectionPersistenceFailurePreservesChoice(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("running=%v", running), func(t *testing.T) {
+			cfg := offlineSelectionConfig(t)
+			if err := saveProxySelections(cfg, map[string]string{"Proxy": "edge-b"}); err != nil {
+				t.Fatal(err)
+			}
+			manager := New(cfg)
+			t.Cleanup(func() { _ = manager.Disconnect() })
+			if running {
+				if err := manager.Start(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			statePath := cfg.Core.StateFile
+			// A regular file used as a parent gives a deterministic write error,
+			// even when tests run with elevated permissions.
+			cfg.Core.StateFile = filepath.Join(statePath, "blocked.json")
+			if err := manager.SelectProxy("Proxy", "edge-c"); err == nil || !strings.Contains(err.Error(), "persist proxy selection") {
+				t.Fatalf("selection with unwritable state = %v", err)
+			}
+			cfg.Core.StateFile = statePath
+			if selected := loadProxySelections(cfg)["Proxy"]; selected != "edge-b" {
+				t.Fatalf("persisted choice changed to %q", selected)
+			}
+			if !running && manager.PublicProxyStatus().CoreRunning {
+				t.Fatal("started core despite failed persistence")
+			}
+			if err := manager.Start(); err != nil {
+				t.Fatal(err)
+			}
+			groups, err := manager.ProxyGroups()
+			if err != nil || len(groups) != 1 || groups[0].Selected != "edge-b" {
+				t.Fatalf("choice after persistence failure = %+v, %v", groups, err)
+			}
+		})
 	}
 }

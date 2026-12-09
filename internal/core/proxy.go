@@ -11,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
+	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
+
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
 	M "github.com/sagernet/sing/common/metadata"
@@ -36,13 +39,19 @@ type ProxyItem struct {
 
 type PublicProxyStatus struct {
 	CoreRunning          bool     `json:"core_running"`
+	CoreStartError       string   `json:"core_start_error,omitempty"`
 	TUNEnabled           bool     `json:"tun_enabled"`
 	ProxyAvailable       bool     `json:"proxy_available"`
 	SystemProxyEnabled   bool     `json:"system_proxy_enabled"`
+	PublicProxySwitch    bool     `json:"public_proxy_switch"`
 	MixedAddr            string   `json:"mixed_addr,omitempty"`
 	DefaultOutbound      string   `json:"default_outbound,omitempty"`
 	SelectedOutbound     string   `json:"selected_outbound,omitempty"`
 	SelectedType         string   `json:"selected_type,omitempty"`
+	SelectedHealthKnown  bool     `json:"selected_health_known"`
+	SelectedHealthy      bool     `json:"selected_healthy"`
+	SelectedError        string   `json:"selected_error,omitempty"`
+	DNSEgressOutbounds   []string `json:"dns_egress_outbounds,omitempty"`
 	Chain                []string `json:"chain,omitempty"`
 	SystemTUNInterface   string   `json:"system_tun_interface,omitempty"`
 	ExternalTUNs         []string `json:"external_tuns,omitempty"`
@@ -61,7 +70,9 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 	ownership := inspectTUNOwnership(m.cfg.TUN.IP)
 	status := PublicProxyStatus{
 		CoreRunning:          m.instance != nil,
+		CoreStartError:       m.coreStartError,
 		TUNEnabled:           m.cfg.Core.TUNEnabled && ownership.ownInterface != "",
+		PublicProxySwitch:    m.cfg.Core.PublicProxyEnabled,
 		MixedAddr:            m.mixedAddr(),
 		SystemTUNInterface:   ownership.ownInterface,
 		ExternalTUNs:         ownership.externalInterfaces,
@@ -69,6 +80,10 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 		PublicRouteConflicts: ownership.publicRouteConflicts,
 		DNSServers:           append([]string(nil), m.cfg.DNS.Upstream...),
 		DomesticDirect:       m.cfg.Core.DomesticDirect,
+		SelectedHealthKnown:  m.publicEgressChecked,
+		SelectedHealthy:      m.publicEgressChecked && m.publicEgressError == "",
+		SelectedError:        m.publicEgressError,
+		DNSEgressOutbounds:   append([]string(nil), m.dnsEgressOutbounds...),
 	}
 	if m.cfg.Core.DomesticDirect {
 		status.DomesticRuleSets = []string{domesticDomainRuleSetTag, domesticIPRuleSetTag}
@@ -98,13 +113,16 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 	status.SelectedOutbound = current.Tag()
 	status.SelectedType = current.Type()
 	status.ProxyAvailable = status.SelectedType != "direct" && status.SelectedType != "block" && status.SelectedType != "corplink"
-	status.SystemProxyEnabled = status.CoreRunning && status.TUNEnabled && status.ProxyAvailable && len(status.PublicRouteConflicts) == 0
-	if status.ProxyAvailable {
-		status.DNSMode = "proxy-doh"
-	} else {
+	selectedUsable := !status.SelectedHealthKnown || status.SelectedHealthy
+	status.SystemProxyEnabled = status.CoreRunning && status.TUNEnabled && status.ProxyAvailable && selectedUsable && len(status.PublicRouteConflicts) == 0
+	if !status.ProxyAvailable {
 		status.DNSMode = "direct-doh"
+	} else if len(status.DNSEgressOutbounds) > 1 {
+		status.DNSMode = "proxy-doh-failover"
+	} else {
+		status.DNSMode = "proxy-doh"
 	}
-	status.DNSProtected = status.SystemProxyEnabled && status.DNSMode == "proxy-doh"
+	status.DNSProtected = status.CoreRunning && status.TUNEnabled && status.ProxyAvailable && len(status.DNSEgressOutbounds) > 0 && len(status.PublicRouteConflicts) == 0
 	return status
 }
 
@@ -293,7 +311,16 @@ func (m *Manager) SelectProxy(groupTag, outboundTag string) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	if m.instance == nil {
-		return ErrCoreNotRunning
+		if err := m.validateOfflineSelectionLocked(groupTag, outboundTag); err != nil {
+			return err
+		}
+		if err := m.persistProxySelectionLocked(groupTag, outboundTag); err != nil {
+			return err
+		}
+		if err := m.startCoreLocked(); err != nil {
+			return fmt.Errorf("proxy selection saved; core unavailable: %w", err)
+		}
+		return nil
 	}
 	rawGroup, found := m.instance.Outbound().Outbound(groupTag)
 	if !found {
@@ -307,13 +334,46 @@ func (m *Manager) SelectProxy(groupTag, outboundTag string) error {
 	if !selector.SelectOutbound(outboundTag) {
 		return fmt.Errorf("outbound %q is not in group %q", outboundTag, groupTag)
 	}
+	if err := m.persistProxySelectionLocked(groupTag, outboundTag); err != nil {
+		selector.SelectOutbound(previous)
+		return err
+	}
+	m.publicHealthEpoch++
+	m.resetPublicDNSPreferenceLocked()
+	m.refreshSelectedPublicHealthLocked()
+	return nil
+}
+
+func (m *Manager) validateOfflineSelectionLocked(groupTag, outboundTag string) error {
+	outbounds, _, _, _, err := loadProfile(m.cfg)
+	if err != nil {
+		return err
+	}
+	for _, outbound := range outbounds {
+		if outbound["tag"] != groupTag {
+			continue
+		}
+		if outbound["type"] != "selector" || groupTag == directTag || groupTag == corpEndpointTag || groupTag == openvpnprofile.EndpointTag || groupTag == corpendpoint.PublicAuthOutboundTag {
+			return fmt.Errorf("proxy group %q is not selectable", groupTag)
+		}
+		members, _ := outbound["outbounds"].([]any)
+		for _, member := range members {
+			if member == outboundTag {
+				return nil
+			}
+		}
+		return fmt.Errorf("outbound %q is not in group %q", outboundTag, groupTag)
+	}
+	return fmt.Errorf("proxy group %q not found", groupTag)
+}
+
+func (m *Manager) persistProxySelectionLocked(groupTag, outboundTag string) error {
 	if m.proxySelections == nil {
 		m.proxySelections = make(map[string]string)
 	}
 	previousStored, hadStored := m.proxySelections[groupTag]
 	m.proxySelections[groupTag] = outboundTag
 	if err := saveProxySelections(m.cfg, m.proxySelections); err != nil {
-		selector.SelectOutbound(previous)
 		if hadStored {
 			m.proxySelections[groupTag] = previousStored
 		} else {

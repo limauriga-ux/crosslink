@@ -31,7 +31,8 @@ type RoutePolicyStats struct {
 type routeSnapshot struct {
 	fullTunnel     bool
 	prefixes       *netipx.IPSet
-	domains        []string
+	exactDomains   map[string]struct{}
+	domainSuffixes []string
 	dnsServers     []netip.Addr
 	stats          RoutePolicyStats
 	dnsEnvironment string
@@ -51,6 +52,26 @@ type publicAuthSnapshot struct {
 type openVPNClaimSnapshot struct {
 	prefixes *netipx.IPSet
 	domains  []string
+}
+
+type corporateDomainScopeSnapshot struct {
+	exactDomains   map[string]struct{}
+	domainSuffixes []string
+}
+
+func (s *corporateDomainScopeSnapshot) match(domain string) bool {
+	if s == nil {
+		return false
+	}
+	if _, exists := s.exactDomains[domain]; exists {
+		return true
+	}
+	for _, suffix := range s.domainSuffixes {
+		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 type generation struct {
@@ -125,13 +146,15 @@ func (l *Lease) Release() {
 // continue to select the corporate endpoint and fail closed instead of leaking
 // to DIRECT or a public proxy.
 type Runtime struct {
-	current       atomic.Pointer[generation]
-	routes        atomic.Pointer[routeSnapshot]
-	publicAuth    atomic.Pointer[publicAuthSnapshot]
-	openVPNClaims atomic.Pointer[openVPNClaimSnapshot]
-	authPolicyMu  sync.Mutex
-	routeEpoch    atomic.Uint64
-	lastSuccess   atomic.Int64
+	current              atomic.Pointer[generation]
+	routes               atomic.Pointer[routeSnapshot]
+	publicAuth           atomic.Pointer[publicAuthSnapshot]
+	openVPNClaims        atomic.Pointer[openVPNClaimSnapshot]
+	corporateDomainScope atomic.Pointer[corporateDomainScopeSnapshot]
+	routePolicyMu        sync.Mutex
+	authPolicyMu         sync.Mutex
+	routeEpoch           atomic.Uint64
+	lastSuccess          atomic.Int64
 }
 
 func NewRuntime() *Runtime {
@@ -178,7 +201,57 @@ func (r *Runtime) Close() {
 	r.Deactivate()
 }
 
+// SetCorporateDomainScope limits CorpLink's server-pushed domain claims to
+// explicit CORP rules from the user's Profile and local rule plan. A non-nil
+// empty scope disables domain claims while preserving private split routes.
+func (r *Runtime) SetCorporateDomainScope(exactDomains, domainSuffixes []string) {
+	scope := &corporateDomainScopeSnapshot{exactDomains: make(map[string]struct{})}
+	for _, raw := range exactDomains {
+		domain := canonicalDomain(raw)
+		if domain == "" {
+			continue
+		}
+		if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+			continue
+		}
+		scope.exactDomains[domain] = struct{}{}
+	}
+	seenSuffixes := make(map[string]struct{})
+	for _, raw := range domainSuffixes {
+		domain := canonicalDomain(raw)
+		if domain == "" {
+			continue
+		}
+		if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+			continue
+		}
+		if _, exists := seenSuffixes[domain]; exists {
+			continue
+		}
+		seenSuffixes[domain] = struct{}{}
+		scope.domainSuffixes = append(scope.domainSuffixes, domain)
+	}
+	r.routePolicyMu.Lock()
+	defer r.routePolicyMu.Unlock()
+	if current := r.routes.Load(); current != nil {
+		stats := current.stats
+		stats.EffectiveDomains = len(scope.exactDomains) + len(scope.domainSuffixes)
+		r.routes.Store(&routeSnapshot{
+			fullTunnel:     current.fullTunnel,
+			prefixes:       current.prefixes,
+			exactDomains:   cloneDomainSet(scope.exactDomains),
+			domainSuffixes: append([]string(nil), scope.domainSuffixes...),
+			dnsServers:     append([]netip.Addr(nil), current.dnsServers...),
+			stats:          stats,
+			dnsEnvironment: strconv.FormatUint(r.routeEpoch.Add(1), 10),
+		})
+	}
+	r.corporateDomainScope.Store(scope)
+}
+
 func (r *Runtime) UpdateRoutes(routes, domains []string, dnsServers []netip.Addr, fullTunnel bool) {
+	r.routePolicyMu.Lock()
+	defer r.routePolicyMu.Unlock()
 	dnsEnvironment := strconv.FormatUint(r.routeEpoch.Add(1), 10)
 	var builder netipx.IPSetBuilder
 	stats := RoutePolicyStats{}
@@ -194,7 +267,7 @@ func (r *Runtime) UpdateRoutes(routes, domains []string, dnsServers []netip.Addr
 		// the same Cloudflare edge). In split mode, public corporate services
 		// are selected by their domain suffix; only non-public network ranges
 		// are safe as address rules. Full-tunnel mode still matches everything.
-		if !fullTunnel && !isNonPublicSplitPrefix(prefix) {
+		if !fullTunnel && !IsNonPublicSplitPrefix(prefix) {
 			stats.IgnoredPublicRoutes++
 			continue
 		}
@@ -211,32 +284,63 @@ func (r *Runtime) UpdateRoutes(routes, domains []string, dnsServers []netip.Addr
 		prefixes = emptyIPSet()
 	}
 
-	canonicalDomains := make([]string, 0, len(domains))
-	seen := make(map[string]struct{}, len(domains))
-	for _, raw := range domains {
-		domain := canonicalDomain(raw)
-		if domain == "" {
-			continue
+	exactDomains := make(map[string]struct{})
+	domainSuffixes := make([]string, 0, len(domains))
+	scope := r.corporateDomainScope.Load()
+	if scope == nil {
+		seen := make(map[string]struct{}, len(domains))
+		for _, raw := range domains {
+			domain := canonicalDomain(raw)
+			if domain == "" {
+				continue
+			}
+			if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+				stats.IgnoredPublicSuffixes++
+				continue
+			}
+			if _, exists := seen[domain]; exists {
+				continue
+			}
+			seen[domain] = struct{}{}
+			domainSuffixes = append(domainSuffixes, domain)
 		}
-		if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
-			stats.IgnoredPublicSuffixes++
-			continue
+	} else {
+		for domain := range scope.exactDomains {
+			exactDomains[domain] = struct{}{}
 		}
-		if _, exists := seen[domain]; exists {
-			continue
+		domainSuffixes = append(domainSuffixes, scope.domainSuffixes...)
+		for _, raw := range domains {
+			domain := canonicalDomain(raw)
+			if domain == "" {
+				continue
+			}
+			isPublicSuffix := false
+			if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+				isPublicSuffix = true
+			}
+			if isPublicSuffix || !scope.match(domain) {
+				stats.IgnoredPublicSuffixes++
+			}
 		}
-		seen[domain] = struct{}{}
-		canonicalDomains = append(canonicalDomains, domain)
-		stats.EffectiveDomains++
 	}
+	stats.EffectiveDomains = len(exactDomains) + len(domainSuffixes)
 	r.routes.Store(&routeSnapshot{
 		fullTunnel:     fullTunnel,
 		prefixes:       prefixes,
-		domains:        canonicalDomains,
+		exactDomains:   exactDomains,
+		domainSuffixes: domainSuffixes,
 		dnsServers:     append([]netip.Addr(nil), dnsServers...),
 		stats:          stats,
 		dnsEnvironment: dnsEnvironment,
 	})
+}
+
+func cloneDomainSet(source map[string]struct{}) map[string]struct{} {
+	cloned := make(map[string]struct{}, len(source))
+	for domain := range source {
+		cloned[domain] = struct{}{}
+	}
+	return cloned
 }
 
 // DNSEnvironment changes whenever corporate routes or the transient public
@@ -348,7 +452,9 @@ var nonPublicSplitPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fe80::/10"),
 }
 
-func isNonPublicSplitPrefix(prefix netip.Prefix) bool {
+// IsNonPublicSplitPrefix reports whether a route is safe for an enterprise
+// split tunnel without capturing globally routable public addresses.
+func IsNonPublicSplitPrefix(prefix netip.Prefix) bool {
 	for _, allowed := range nonPublicSplitPrefixes {
 		if allowed.Addr().BitLen() == prefix.Addr().BitLen() &&
 			prefix.Bits() >= allowed.Bits() && allowed.Contains(prefix.Addr()) {
@@ -373,7 +479,11 @@ func (r *Runtime) SetOpenVPNClaims(routes, domains []string) {
 		if err != nil {
 			continue
 		}
-		builder.AddPrefix(prefix.Masked())
+		prefix = prefix.Masked()
+		if !IsNonPublicSplitPrefix(prefix) {
+			continue
+		}
+		builder.AddPrefix(prefix)
 	}
 	prefixes, err := builder.IPSet()
 	if err != nil {
@@ -423,9 +533,8 @@ func (r *Runtime) MatchDomain(domain string) bool {
 	return snapshot.fullTunnel || matchCorporateDomain(snapshot, domain)
 }
 
-// MatchCorporateDomain ignores full-tunnel mode and is used for split DNS:
-// public names still resolve through public DNS before their resulting IP is
-// sent through a full corporate tunnel.
+// MatchCorporateDomain checks only the bounded enterprise-domain scope used
+// for split DNS. Public names always continue to public DNS.
 func (r *Runtime) MatchCorporateDomain(domain string) bool {
 	return matchCorporateDomain(r.routes.Load(), domain)
 }
@@ -438,7 +547,10 @@ func matchCorporateDomain(snapshot *routeSnapshot, domain string) bool {
 	if domain == "" {
 		return false
 	}
-	for _, suffix := range snapshot.domains {
+	if _, exists := snapshot.exactDomains[domain]; exists {
+		return true
+	}
+	for _, suffix := range snapshot.domainSuffixes {
 		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
 			return true
 		}

@@ -3,8 +3,10 @@ package core
 import (
 	"context"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,15 +48,114 @@ func TestCompileConfigOwnsSystemLayers(t *testing.T) {
 	if len(options.Outbounds) != 3 || options.Outbounds[0].Tag != directTag || options.Outbounds[1].Tag != profile.OpenVPNTargetTag || options.Outbounds[1].Type != "block" || options.Outbounds[2].Tag != corpendpoint.PublicAuthOutboundTag {
 		t.Fatalf("outbounds = %#v", options.Outbounds)
 	}
-	if options.DNS == nil || len(options.DNS.Servers) != 4 {
+	if options.DNS == nil || len(options.DNS.Servers) != 5 {
 		t.Fatalf("dns = %#v", options.DNS)
 	}
 	tags := make(map[string]bool, len(options.DNS.Servers))
 	for _, server := range options.DNS.Servers {
 		tags[server.Tag] = true
 	}
-	if !tags[dnsTransportTag] || !tags[bootstrapDNSTag] || !tags[publicDNSTagPrefix+"1"] || !tags[publicDNSTagPrefix+"2"] {
+	if !tags[dnsTransportTag] || !tags[bootstrapDNSTag] || !tags[domesticDNSTag] || !tags[publicDNSTagPrefix+"1-1"] || !tags[publicDNSTagPrefix+"2-1"] {
 		t.Fatalf("DNS tags = %#v", tags)
+	}
+	rawRoot, err := singjson.UnmarshalExtended[map[string]any](compiled.content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsRules := rawRoot["dns"].(map[string]any)["rules"].([]any)
+	if len(dnsRules) != 2 {
+		t.Fatalf("DNS rules = %#v", dnsRules)
+	}
+	corporateRule := dnsRules[0].(map[string]any)
+	if corporateRule["server"] != dnsTransportTag || corporateRule["preferred_by"].([]any)[0] != dnsTransportTag {
+		t.Fatalf("corporate DNS rule = %#v", corporateRule)
+	}
+	domesticRule := dnsRules[1].(map[string]any)
+	if domesticRule["server"] != domesticDNSTag || domesticRule["rule_set"].([]any)[0] != domesticDomainRuleSetTag {
+		t.Fatalf("domestic DNS rule = %#v", domesticRule)
+	}
+}
+func TestPublicProxySwitchKeepsEnterpriseRoutesDirect(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".crosslink")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profilePath := filepath.Join(dir, "proxy.json")
+	rulesPath := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(profilePath, []byte(`{
+		"outbounds":[
+			{"type":"socks","tag":"edge","server":"127.0.0.1","server_port":1},
+			{"type":"selector","tag":"Proxy","outbounds":["edge"],"default":"edge"}
+		],
+		"route":{"rules":[{"domain_suffix":["muse.ai"],"action":"route","outbound":"Proxy"}],"final":"Proxy"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rulesPath, []byte(`{"version":1,"prepend":["DOMAIN,corp.example,CORP","DOMAIN,vpn.example,OPENVPN"],"append":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := appconfig.DefaultConfig()
+	if err := cfg.BindConfigPath(filepath.Join(dir, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Core.Profile = profilePath
+	cfg.Core.Rules = rulesPath
+	cfg.Core.DomesticDirect = false
+	cfg.Core.TUNEnabled = false
+	cfg.Core.MixedPort = 0
+	cfg.Core.PublicProxyEnabled = false
+
+	compiled, err := compileConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compiled.defaultRoute != directTag {
+		t.Fatalf("final = %s, want direct", compiled.defaultRoute)
+	}
+	rawRoot, err := singjson.UnmarshalExtended[map[string]any](compiled.content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := rawRoot["route"].(map[string]any)["rules"].([]any)
+	seen := map[string]string{}
+	for _, raw := range rules {
+		rule := raw.(map[string]any)
+		if suffixes, ok := rule["domain_suffix"].([]any); ok && len(suffixes) == 1 {
+			seen[suffixes[0].(string)] = fmtOutbound(rule["outbound"])
+		}
+		if domains, ok := rule["domain"].([]any); ok && len(domains) == 1 {
+			seen[domains[0].(string)] = fmtOutbound(rule["outbound"])
+		}
+	}
+	if seen["muse.ai"] != directTag || seen["corp.example"] != corpEndpointTag || seen["vpn.example"] != profile.OpenVPNTargetTag {
+		t.Fatalf("switch routes = %#v", seen)
+	}
+}
+
+func fmtOutbound(value any) string {
+	outbound, _ := value.(string)
+	return outbound
+}
+
+func TestCorporateDNSPolicyRequiresConnectedExplicitScope(t *testing.T) {
+	manager := New(appconfig.DefaultConfig())
+	manager.corporateDNSDomains = []string{"exact.stepos.com", "stepos.com", "zyql.com"}
+	manager.lastDNS = []netip.Addr{netip.MustParseAddr("10.142.5.20")}
+	if domains, servers, active := manager.CorporateDNSPolicy(); active || domains != nil || servers != nil {
+		t.Fatalf("disconnected policy = %v %v active=%t", domains, servers, active)
+	}
+
+	manager.status.Connected = true
+	domains, servers, active := manager.CorporateDNSPolicy()
+	if !active || !reflect.DeepEqual(domains, []string{"exact.stepos.com", "stepos.com", "zyql.com"}) || !reflect.DeepEqual(servers, []netip.Addr{netip.MustParseAddr("10.142.5.20")}) {
+		t.Fatalf("connected policy = %v %v active=%t", domains, servers, active)
+	}
+	domains[0] = "changed.example"
+	servers[0] = netip.MustParseAddr("192.0.2.1")
+	if manager.corporateDNSDomains[0] != "exact.stepos.com" || manager.lastDNS[0] != netip.MustParseAddr("10.142.5.20") {
+		t.Fatal("returned policy aliases manager state")
 	}
 }
 
@@ -109,6 +210,51 @@ func TestCompileConfigScopesCorporatePriorityByInbound(t *testing.T) {
 	domains, _ := profileRule["domain"].([]any)
 	if len(domains) != 1 || domains[0] != "github.com" || profileRule["outbound"] != "Proxy" {
 		t.Fatalf("profile rule = %#v", profileRule)
+	}
+}
+
+func TestCompileConfigDerivesCorporateDomainScopeFromExplicitRules(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	profilePath := filepath.Join(dir, "proxy.json")
+	rulesPath := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(profilePath, []byte(`{
+		"outbounds":[{"type":"direct","tag":"edge"}],
+		"route":{
+			"rules":[
+				{"domain_suffix":[".basemind.com"],"action":"route","outbound":"corp"},
+				{"domain":["login.internal.example"],"action":"route","outbound":"corp"},
+				{"domain":["public.internal.example"],"action":"route","outbound":"direct"},
+				{"domain_suffix":[".google.com"],"action":"route","outbound":"edge"}
+			],
+			"final":"edge"
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.SaveRulePlanAtomic(rulesPath, profile.RulePlan{
+		Prepend: []string{"DOMAIN-SUFFIX,stepfun-inc.com,CORP", "DOMAIN,i-oa.stepx.com,DIRECT"},
+		Append:  []string{"DOMAIN,git.internal.example,CORP"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := appconfig.DefaultConfig()
+	cfg.Core.Profile = profilePath
+	cfg.Core.Rules = rulesPath
+	cfg.Core.DomesticDirect = false
+	compiled, err := compileConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(compiled.corporateExactDomains, []string{"login.internal.example", "git.internal.example"}) {
+		t.Fatalf("corporate exact domains = %v", compiled.corporateExactDomains)
+	}
+	if !reflect.DeepEqual(compiled.corporateDomainSuffixes, []string{"stepfun-inc.com", "basemind.com"}) {
+		t.Fatalf("corporate suffixes = %v", compiled.corporateDomainSuffixes)
+	}
+	if !reflect.DeepEqual(compiled.directExactDomains, []string{"i-oa.stepx.com", "public.internal.example"}) {
+		t.Fatalf("direct exact domains = %v", compiled.directExactDomains)
 	}
 }
 

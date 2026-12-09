@@ -10,7 +10,7 @@ import (
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
 )
 
-func TestSetFollowSplitRoutesUpdatesObservableStatus(t *testing.T) {
+func TestSetFollowSplitRoutesCannotEnableCorporateFullTunnel(t *testing.T) {
 	manager := &Manager{runtime: corpendpoint.NewRuntime()}
 	manager.lastRoutes = []string{"10.20.0.0/16", "10.30.0.0/16", "104.21.79.4/32"}
 	manager.lastDomains = []string{"corp.example", "com"}
@@ -22,8 +22,11 @@ func TestSetFollowSplitRoutesUpdatesObservableStatus(t *testing.T) {
 	}
 	manager.SetFollowSplitRoutes(false)
 	status = manager.GetStatus()
-	if !status.RouteModeKnown || status.FollowSplitRoutes {
-		t.Fatalf("full-tunnel status = %+v", status)
+	if !status.RouteModeKnown || !status.FollowSplitRoutes {
+		t.Fatalf("enterprise-only split status = %+v", status)
+	}
+	if manager.runtime.MatchDomain("public.example") {
+		t.Fatal("full-tunnel request captured an undeclared public domain")
 	}
 }
 

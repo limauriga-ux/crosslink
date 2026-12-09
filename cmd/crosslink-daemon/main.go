@@ -42,6 +42,7 @@ var authorizedGIDFlag = flag.Int("user-gid", -1, "desktop user GID authorized fo
 var rootOnlyFlag = flag.Bool("root-only", false, "run as a root-owned system daemon without a desktop user")
 var cleanupRoutesAndDNS = cleanupPersistedRoutes
 var activeConnection connectionSupervisor
+var syncManagedSplitDNS = netroute.SyncManagedSplitDNS
 
 // reconnectMetrics counts auto-reconnect activity for the daemon's lifetime, so
 // "how often is this flapping?" is answerable over IPC instead of only by
@@ -379,11 +380,21 @@ func runWithContext(ctx context.Context) error {
 	if err := sockSrv.Start(); err != nil {
 		return fmt.Errorf("socket server: %w", err)
 	}
+	recoveryDone := make(chan struct{})
 	if err := vpnMgr.Start(); err != nil {
 		// Keep IPC alive so the GUI can replace a malformed Profile and ask the
 		// manager to reload it without requiring manual daemon repair.
 		log.Printf("[core] startup failed: %v", err)
 	}
+	if vpnMgr.PublicProxyStatus().CoreRunning {
+		close(recoveryDone)
+	} else {
+		go func() {
+			defer close(recoveryDone)
+			recoverPublicCore(ctx, vpnMgr)
+		}()
+	}
+	reconcileEnterpriseSplitDNS(vpnMgr)
 
 	shutdownCh := make(chan os.Signal, 2)
 	signal.Notify(shutdownCh, shutdownSigs...)
@@ -423,13 +434,14 @@ func runWithContext(ctx context.Context) error {
 			// chance to release their dependencies.
 			enterStep(shutdownStepStopAccepting)
 			sockSrv.StopAccepting()
-			enterStep(shutdownStepBackground)
 			cancel()
 			activeConnection.Stop()
+			<-recoveryDone
 			enterStep(shutdownStepVPNDisconnect)
 			if err := vpnMgr.Disconnect(); err != nil {
 				log.Printf("[main] disconnect during shutdown: %v", err)
 			}
+			reconcileEnterpriseSplitDNS(vpnMgr)
 			enterStep(shutdownStepIPCWait)
 			sockSrv.Wait()
 		},
@@ -437,6 +449,40 @@ func runWithContext(ctx context.Context) error {
 			log.Printf("[main] received %v; config reload is available only over IPC, ignoring", sig)
 		},
 	)
+}
+
+func recoverPublicCore(ctx context.Context, vm *vpnpkg.Manager) {
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil || vm.PublicProxyStatus().CoreRunning {
+			return
+		}
+		delay := publicCoreRecoveryBackoff(attempt)
+		log.Printf("[core] public core is not running; retrying in %s", delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if err := vm.Start(); err != nil {
+			log.Printf("[core] public core recovery attempt %d failed: %v", attempt, err)
+			continue
+		}
+		log.Printf("[core] public core recovered independently of CorpLink")
+		return
+	}
+}
+
+func publicCoreRecoveryBackoff(attempt int) time.Duration {
+	delay := 5 * time.Second
+	for i := 1; i < attempt && delay < time.Minute; i++ {
+		delay *= 2
+	}
+	if delay > time.Minute {
+		return time.Minute
+	}
+	return delay
 }
 
 type daemonConfigState struct {
@@ -457,6 +503,51 @@ func (s *daemonConfigState) Load() *config.Config {
 
 func (s *daemonConfigState) Store(cfg *config.Config) {
 	s.current.Store(cfg)
+}
+
+func reconcileEnterpriseSplitDNS(vm *vpnpkg.Manager) {
+	policies := make(map[string][]netip.Addr)
+	if domains, servers, active := vm.CorporateDNSPolicy(); active {
+		mergeEnterpriseSplitDNSPolicy(policies, domains, servers)
+	}
+	// The user-imported OpenVPN Profile wins over server-pushed CorpLink
+	// suffixes. Explicit DIRECT rules are merged last below because they are
+	// the user's most specific local routing policy.
+	if domains, servers, active := vm.OpenVPNDNSPolicy(); active {
+		mergeEnterpriseSplitDNSPolicy(policies, domains, servers)
+	}
+	if domains, servers, active := vm.DirectDNSPolicy(); active {
+		mergeEnterpriseSplitDNSPolicy(policies, domains, servers)
+	}
+	if err := syncManagedSplitDNS(policies); err != nil {
+		log.Printf("[dns] reconcile enterprise split DNS: %v", err)
+	}
+}
+
+func mergeEnterpriseSplitDNSPolicy(policies map[string][]netip.Addr, domains []string, servers []netip.Addr) {
+	for _, domain := range domains {
+		policies[domain] = append([]netip.Addr(nil), servers...)
+	}
+}
+
+func usesCorplinkControlNetwork(action string) bool {
+	switch action {
+	case daemonipc.ActionDiscover,
+		daemonipc.ActionLoginMethods,
+		daemonipc.ActionSendCode,
+		daemonipc.ActionVerifyCode,
+		daemonipc.ActionLoginPassword,
+		daemonipc.ActionGetQRCode,
+		daemonipc.ActionPollQR,
+		daemonipc.ActionLogout,
+		daemonipc.ActionListNodes,
+		daemonipc.ActionPingNodes,
+		daemonipc.ActionPingSingle,
+		daemonipc.ActionConnect:
+		return true
+	default:
+		return false
+	}
 }
 
 func buildHandler(configState *daemonConfigState, cm *corplink.Manager, vm *vpnpkg.Manager, shutdown func()) daemonipc.Handler {
@@ -480,6 +571,13 @@ func buildHandler(configState *daemonConfigState, cm *corplink.Manager, vm *vpnp
 
 func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client, cm *corplink.Manager, vm *vpnpkg.Manager, configState *daemonConfigState, shutdown func()) daemonipc.Response {
 	cfg := configState.Load()
+	if usesCorplinkControlNetwork(cmd.Action) {
+		// Physical-interface bindings are snapshots. Rebuild before every
+		// control-plane operation so Wi-Fi/dock changes cannot leave DNS bound
+		// to an interface that no longer owns the default route.
+		cm.Configure(cfg.Corplink)
+		cl = cm.Client()
+	}
 	switch cmd.Action {
 	case daemonipc.ActionShutdown:
 		if shutdown != nil {
@@ -551,6 +649,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		reconnectMetrics.backoffTo.Store(0)
 		cl.Logout(ctx)
 		cm.Session().Save() //nolint:errcheck
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true}
 
 	case daemonipc.ActionCleanupRoutes:
@@ -642,6 +741,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		if err := openvpnprofile.RemoveManaged(dataDir, profilePath); err != nil {
 			return daemonipc.Response{OK: false, Error: "remove OpenVPN profile: " + err.Error()}
 		}
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true}
 
 	case daemonipc.ActionOpenVPNConnect:
@@ -661,6 +761,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 			return daemonipc.Response{OK: false, Error: err.Error(), Data: status}
 		}
 		status := vm.WaitOpenVPNState(2 * time.Second)
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true, Data: openVPNStatusDTO(status)}
 
 	case daemonipc.ActionOpenVPNDisconnect:
@@ -675,6 +776,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		if err != nil {
 			return daemonipc.Response{OK: false, Error: err.Error()}
 		}
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true, Data: status}
 
 	case daemonipc.ActionOpenVPNStatus:
@@ -682,6 +784,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		if err != nil {
 			return daemonipc.Response{OK: false, Error: err.Error()}
 		}
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true, Data: status}
 
 	case daemonipc.ActionOpenVPNPrepareChallenge:
@@ -694,7 +797,9 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		if err := vm.CompleteOpenVPNChallenge(cmd.ChallengeID, cmd.Username, cmd.Password, cmd.Secret); err != nil {
 			return daemonipc.Response{OK: false, Error: err.Error()}
 		}
-		return daemonipc.Response{OK: true, Data: openVPNStatusDTO(vm.WaitOpenVPNState(2 * time.Second))}
+		status := vm.WaitOpenVPNState(2 * time.Second)
+		reconcileEnterpriseSplitDNS(vm)
+		return daemonipc.Response{OK: true, Data: openVPNStatusDTO(status)}
 
 	case daemonipc.ActionOpenVPNCancelChallenge:
 		if err := vm.CancelOpenVPNChallenge(cmd.ChallengeID); err != nil {
@@ -723,7 +828,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		return daemonipc.Response{OK: true, Data: delays}
 
 	case daemonipc.ActionSetFollowSplitRoutes:
-		vm.SetFollowSplitRoutes(cmd.FollowSplitRoutes != nil && *cmd.FollowSplitRoutes)
+		vm.SetFollowSplitRoutes(true)
 		return daemonipc.Response{OK: true}
 
 	case daemonipc.ActionReloadConfig:
@@ -737,6 +842,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		configState.Store(updated)
 		setupLogging(updated)
 		cm.Configure(updated.Corplink)
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true}
 
 	case daemonipc.ActionConnect:
@@ -745,11 +851,9 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		// Clearing it here would transiently report disconnected + proxy
 		// endpoint still alive as "fully disconnected".
 		reconnectMetrics.backoffTo.Store(0)
-		lastFollowSplit, haveLast := vm.LastFollowSplitRoutes()
-		followSplitRoutes := resolveConnectMode(lastFollowSplit, haveLast, cmd.FollowSplitRoutes)
 		session, _ := activeConnection.Session()
 		hadSession := session != nil
-		resp := handleConnect(ctx, cl, cm, vm, configState, cmd.NodeID, followSplitRoutes)
+		resp := handleConnect(ctx, cl, cm, vm, configState, cmd.NodeID)
 		// If there was no reconnect loop to carry the state forward, a failed
 		// manual connect must not leave a stale reconnecting bit behind.
 		// When a session exists, its auto-reconnect loop remains authoritative
@@ -758,17 +862,22 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 			vm.SetReconnecting(false)
 			reconnectMetrics.backoffTo.Store(0)
 		}
+		if resp.OK {
+			reconcileEnterpriseSplitDNS(vm)
+		}
 		return resp
 
 	case daemonipc.ActionDisconnect:
 		activeConnection.Stop()
-		if err := vm.Disconnect(); err != nil {
+		if err := vm.DisconnectCorpLink(); err != nil {
 			return daemonipc.Response{OK: false, Error: err.Error()}
 		}
 		reconnectMetrics.backoffTo.Store(0)
+		reconcileEnterpriseSplitDNS(vm)
 		return daemonipc.Response{OK: true}
 
 	case daemonipc.ActionStatus:
+		reconcileEnterpriseSplitDNS(vm)
 		st := vm.GetStatus()
 		ps := vm.ProbeStats()
 		publicStatus := vm.PublicProxyStatus()
@@ -789,23 +898,29 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 			CorporateIgnoredPublicRoutes:  st.CorporateIgnoredPublicRoutes,
 			CorporateIgnoredPublicDomains: st.CorporateIgnoredPublicDomains,
 
-			CoreRunning:          publicStatus.CoreRunning,
-			TUNEnabled:           publicStatus.TUNEnabled,
-			ProxyAvailable:       publicStatus.ProxyAvailable,
-			PublicProxyEnabled:   publicStatus.SystemProxyEnabled,
-			PublicDefault:        publicStatus.DefaultOutbound,
-			PublicSelected:       publicStatus.SelectedOutbound,
-			PublicSelectedType:   publicStatus.SelectedType,
-			PublicChain:          publicStatus.Chain,
-			SystemTUNInterface:   publicStatus.SystemTUNInterface,
-			ExternalTUNs:         publicStatus.ExternalTUNs,
-			CompatibleTUNs:       publicStatus.CompatibleTUNs,
-			PublicRouteConflicts: publicStatus.PublicRouteConflicts,
-			DNSMode:              publicStatus.DNSMode,
-			DNSServers:           publicStatus.DNSServers,
-			DNSProtected:         publicStatus.DNSProtected,
-			DomesticDirect:       publicStatus.DomesticDirect,
-			DomesticRuleSets:     publicStatus.DomesticRuleSets,
+			CoreRunning:               publicStatus.CoreRunning,
+			CoreStartError:            publicStatus.CoreStartError,
+			TUNEnabled:                publicStatus.TUNEnabled,
+			ProxyAvailable:            publicStatus.ProxyAvailable,
+			PublicProxyEnabled:        publicStatus.SystemProxyEnabled,
+			PublicProxySwitch:         publicStatus.PublicProxySwitch,
+			PublicDefault:             publicStatus.DefaultOutbound,
+			PublicSelected:            publicStatus.SelectedOutbound,
+			PublicSelectedType:        publicStatus.SelectedType,
+			PublicSelectedHealthKnown: publicStatus.SelectedHealthKnown,
+			PublicSelectedHealthy:     publicStatus.SelectedHealthy,
+			PublicSelectedError:       publicStatus.SelectedError,
+			DNSEgressOutbounds:        append([]string(nil), publicStatus.DNSEgressOutbounds...),
+			PublicChain:               publicStatus.Chain,
+			SystemTUNInterface:        publicStatus.SystemTUNInterface,
+			ExternalTUNs:              publicStatus.ExternalTUNs,
+			CompatibleTUNs:            publicStatus.CompatibleTUNs,
+			PublicRouteConflicts:      publicStatus.PublicRouteConflicts,
+			DNSMode:                   publicStatus.DNSMode,
+			DNSServers:                publicStatus.DNSServers,
+			DNSProtected:              publicStatus.DNSProtected,
+			DomesticDirect:            publicStatus.DomesticDirect,
+			DomesticRuleSets:          publicStatus.DomesticRuleSets,
 
 			ProbeCycles:              ps.Cycles,
 			ProbeFailures:            ps.Failures,
@@ -912,23 +1027,10 @@ func openVPNStatusDTO(status vpnpkg.OpenVPNStatus) daemonipc.OpenVPNStatusDTO {
 	return result
 }
 
-// resolveConnectMode keeps the previous split/full-tunnel choice when an IPC
-// client omits the field.
-func resolveConnectMode(last, haveLast bool, requested *bool) bool {
-	value := false
-	if haveLast {
-		value = last
-	}
-	if requested != nil {
-		value = *requested
-	}
-	return value
-}
-
-func handleConnect(ctx context.Context, cl *corplink.Client, cm *corplink.Manager, vm *vpnpkg.Manager, configState *daemonConfigState, nodeID int, followSplitRoutes bool) daemonipc.Response {
+func handleConnect(ctx context.Context, cl *corplink.Client, cm *corplink.Manager, vm *vpnpkg.Manager, configState *daemonConfigState, nodeID int) daemonipc.Response {
 	if session, currentGen := activeConnection.Session(); session != nil {
 		resp, _, adopted := session.Reconnect(func() (daemonipc.Response, connectDetails) {
-			return connectVPNOnce(ctx, cl, cm, vm, configState.Load(), nodeID, followSplitRoutes)
+			return connectVPNOnce(ctx, cl, cm, vm, configState.Load(), nodeID, true)
 		}, func() bool {
 			return activeConnection.IsCurrent(currentGen)
 		})
@@ -936,24 +1038,23 @@ func handleConnect(ctx context.Context, cl *corplink.Client, cm *corplink.Manage
 			return resp
 		}
 		if !adopted {
-			vm.Disconnect() //nolint:errcheck
+			vm.DisconnectCorpLink() //nolint:errcheck
 			cleanupAfterReconnectDisconnect(false)
 			return daemonipc.Response{OK: false, Error: "connect superseded by disconnect"}
 		}
 		connCtx, connGen := activeConnection.Start(context.Background())
 		activeConnection.AttachSession(connGen, session)
-		startConnectionLoops(connCtx, connGen, session, cl, cm, vm, configState, nodeID, followSplitRoutes)
+		startConnectionLoops(connCtx, connGen, session, cm, vm, configState, nodeID)
 		return resp
 	}
-
-	resp, details := connectVPNOnce(ctx, cl, cm, vm, configState.Load(), nodeID, followSplitRoutes)
+	resp, details := connectVPNOnce(ctx, cl, cm, vm, configState.Load(), nodeID, true)
 	if !resp.OK {
 		return resp
 	}
 	connCtx, connGen := activeConnection.Start(context.Background())
 	session := newSessionCoordinator(sessionRef{node: details.node, vpnIP: details.wgInfo.VpnIP.String(), pubB64: details.pubB64})
 	activeConnection.AttachSession(connGen, session)
-	startConnectionLoops(connCtx, connGen, session, cl, cm, vm, configState, nodeID, followSplitRoutes)
+	startConnectionLoops(connCtx, connGen, session, cm, vm, configState, nodeID)
 	return resp
 }
 
@@ -1015,7 +1116,7 @@ func pinCorplinkControlRoutes(ctx context.Context, resolve resolveControlIPv4Fun
 	return errors.Join(routeErrors...)
 }
 
-func connectVPNOnce(ctx context.Context, cl *corplink.Client, cm *corplink.Manager, vm *vpnpkg.Manager, cfg *config.Config, nodeID int, followSplitRoutes bool) (daemonipc.Response, connectDetails) {
+func connectVPNOnce(ctx context.Context, cl *corplink.Client, cm *corplink.Manager, vm *vpnpkg.Manager, cfg *config.Config, nodeID int, _ bool) (daemonipc.Response, connectDetails) {
 	// Remove stale pins first, then resolve and pin every control-server A
 	// record through physical bootstrap DNS before ListNodes opens a fresh
 	// connection. System DNS may be split-horizon after OpenVPN connects.
@@ -1086,7 +1187,7 @@ func connectVPNOnce(ctx context.Context, cl *corplink.Client, cm *corplink.Manag
 		DomainSuffixes:    wgInfo.DomainSuffixes,
 		PhysicalIface:     physIface,
 		ServerIP:          serverHost,
-		FollowSplitRoutes: followSplitRoutes,
+		FollowSplitRoutes: true,
 	}
 
 	if err := vm.Connect(node.Name, cc); err != nil {
@@ -1102,12 +1203,15 @@ func connectVPNOnce(ctx context.Context, cl *corplink.Client, cm *corplink.Manag
 	}
 
 	return daemonipc.Response{OK: true, Data: daemonipc.VPNStatusDTO{
-		Connected:   true,
-		NodeName:    node.Name,
-		VpnIP:       wgInfo.VpnIP.String(),
-		DNS:         dns,
-		Protocol:    proto,
-		ConnectedAt: time.Now().Unix(),
+		Connected:         true,
+		NodeName:          node.Name,
+		VpnIP:             wgInfo.VpnIP.String(),
+		DNS:               dns,
+		Protocol:          proto,
+		ConnectedAt:       time.Now().Unix(),
+		RouteModeKnown:    true,
+		FollowSplitRoutes: true,
+		DomesticDirect:    cfg.Core.DomesticDirect,
 	}}, details
 }
 
@@ -1159,15 +1263,7 @@ func runSplitRouteUpdateLoop(ctx context.Context, vm *vpnpkg.Manager, updates <-
 	}
 }
 
-func reconnectMode(vm *vpnpkg.Manager, fallback bool) bool {
-	followSplit, ok := vm.LastFollowSplitRoutes()
-	if ok {
-		return followSplit
-	}
-	return fallback
-}
-
-func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoordinator, cl *corplink.Client, cm *corplink.Manager, vm *vpnpkg.Manager, configState *daemonConfigState, nodeID int, followSplitRoutes bool) {
+func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoordinator, cm *corplink.Manager, vm *vpnpkg.Manager, configState *daemonConfigState, nodeID int) {
 	splitRouteUpdates := make(chan splitRouteUpdate, 1)
 	go runSplitRouteUpdateLoop(ctx, vm, splitRouteUpdates)
 	networkChanges := make(chan struct{}, 1)
@@ -1209,7 +1305,7 @@ func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoord
 			}
 			ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
 			settings, err := session.Report(ctx2, func(reportCtx context.Context, s sessionRef) (*corplink.VPNSettings, error) {
-				return cl.ReportVPN(reportCtx, s.node, s.vpnIP, s.pubB64)
+				return cm.Client().ReportVPN(reportCtx, s.node, s.vpnIP, s.pubB64)
 			})
 			cancel()
 			if err != nil {
@@ -1255,14 +1351,11 @@ func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoord
 				attempts = 0
 				nextAttempt = time.Time{}
 				reconnectMetrics.backoffTo.Store(0)
-				// Keepalive reports use the same Corplink client but run
-				// outside connectVPNOnce. Flush its idle pool on every
-				// physical-network event, including while the tunnel is
-				// already down and waiting in backoff.
-				cl.CloseIdleConnections()
+				cm.Configure(configState.Load().Corplink)
+				// Configure swaps the binding and closes the old client's idle pool;
+				// keepalive and reconnect fetch cm.Client() for every request.
 				if st.Connected {
 					log.Printf("[reconnect] physical network changed; replacing the tunnel now")
-					vm.SetReconnecting(true)
 					preserved, err := vm.DisconnectForReconnect()
 					if err != nil {
 						log.Printf("[reconnect] disconnect after network change: %v", err)
@@ -1314,10 +1407,9 @@ func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoord
 			reconnecting = true
 			attempts++
 			log.Printf("[reconnect] tunnel dead, attempt %d", attempts)
-			reconnectFollowSplit := reconnectMode(vm, followSplitRoutes)
 			configState.operationMu.RLock()
 			resp, _, adopted := session.Reconnect(func() (daemonipc.Response, connectDetails) {
-				return connectVPNOnce(ctx, cl, cm, vm, configState.Load(), nodeID, reconnectFollowSplit)
+				return connectVPNOnce(ctx, cm.Client(), cm, vm, configState.Load(), nodeID, true)
 			}, func() bool {
 				return ctx.Err() == nil && activeConnection.IsCurrent(gen)
 			})
@@ -1331,7 +1423,7 @@ func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoord
 				// its session alive either. Tear it back down instead.
 				if !adopted {
 					log.Printf("[reconnect] succeeded but this connection was superseded — discarding")
-					vm.Disconnect()
+					vm.DisconnectCorpLink()
 					cleanupAfterReconnectDisconnect(false)
 					return
 				}
@@ -1343,6 +1435,7 @@ func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoord
 				reconnecting = false
 				nextAttempt = time.Time{}
 				vm.SetReconnecting(false)
+				reconcileEnterpriseSplitDNS(vm)
 			} else if ctx.Err() == nil {
 				backoff := reconnectBackoff(attempts)
 				nextAttempt = time.Now().Add(backoff)

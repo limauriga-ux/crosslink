@@ -88,7 +88,7 @@ func TestListNodesClosesIdleConnectionBeforeRequest(t *testing.T) {
 
 func TestResolveServerIPv4UsesPhysicalLookupAndReturnsAllUniqueAddresses(t *testing.T) {
 	session := LoadSession(t.TempDir() + "/session.json")
-	session.Server = "https://control.corp.example:10443"
+	session.Server = "https://feilian.basemind.com:10443"
 	client := NewClientWithConfig(session, config.CorplinkConfig{})
 	var lookedUp string
 	var hadDeadline bool
@@ -96,7 +96,7 @@ func TestResolveServerIPv4UsesPhysicalLookupAndReturnsAllUniqueAddresses(t *test
 	client.lookupHost = func(ctx context.Context, host string) ([]string, error) {
 		lookedUp = host
 		_, hadDeadline = ctx.Deadline()
-		return []string{"192.0.2.10", "10.20.0.4", "192.0.2.10", "2001:db8::1", "198.51.100.20"}, nil
+		return []string{"14.103.68.157", "10.148.10.4", "14.103.68.157", "2001:db8::1", "14.103.91.199"}, nil
 	}
 	client.mu.Unlock()
 
@@ -104,10 +104,10 @@ func TestResolveServerIPv4UsesPhysicalLookupAndReturnsAllUniqueAddresses(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lookedUp != "control.corp.example" || !hadDeadline {
+	if lookedUp != "feilian.basemind.com" || !hadDeadline {
 		t.Fatalf("lookup host=%q deadline=%v", lookedUp, hadDeadline)
 	}
-	want := []string{"192.0.2.10", "10.20.0.4", "198.51.100.20"}
+	want := []string{"14.103.68.157", "10.148.10.4", "14.103.91.199"}
 	if strings.Join(addresses, ",") != strings.Join(want, ",") {
 		t.Fatalf("resolved addresses=%v want=%v", addresses, want)
 	}

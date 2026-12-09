@@ -58,16 +58,13 @@ onMounted(async () => {
 
   try { version.value = await api.getVersion() } catch { /* ignore outside Wails */ }
 
-  // Load persisted window state (includes selected node + toggle)
+  // Load persisted window state (selected node and test targets).
   try {
     const ws = await api.getWindowState()
     if (ws.selected_node_id) {
       store.selectedNodeId = ws.selected_node_id
       store.selectedNodeName = ws.selected_node_name ?? ''
       store.selectedNodeLatency = ws.selected_node_latency ?? 0
-    }
-    if (ws.follow_split_routes !== undefined) {
-      store.followSplitRoutes = ws.follow_split_routes
     }
     if (ws.custom_test_targets) {
       store.customTestTargets = ws.custom_test_targets.filter(t => t.name && t.url)
@@ -219,7 +216,7 @@ async function onNodeSelected(node: VPNNode) {
 	// replaced, so node changes no longer tear down the system TUN.
   if ((store.vpnConnected || store.vpnInFlight) && node.name !== store.vpnNodeName) {
     try {
-		  await api.connectVPN(node.id, store.followSplitRoutes)
+		  await api.connectVPN(node.id)
       await store.refreshVPNStatus()
     } catch { /* next poll converges the state */ }
   }
@@ -302,7 +299,7 @@ function logout() {
             {{ store.lastError }}
           </n-alert>
 
-          <OverviewPage v-if="page === 'overview'" @select-node="onNodeSelected" />
+          <OverviewPage v-if="page === 'overview'" @select-node="onNodeSelected" @open-openvpn="page = 'openvpn'" />
 		  <ProfilesPage v-else-if="page === 'profiles'" />
           <OpenVPNPage v-else-if="page === 'openvpn'" />
           <TestsPage v-else-if="page === 'tests'" />

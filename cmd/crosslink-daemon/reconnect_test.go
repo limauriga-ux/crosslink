@@ -25,22 +25,11 @@ func TestReconnectBackoffGrowsAndCaps(t *testing.T) {
 	}
 }
 
-func boolPtr(v bool) *bool { return &v }
-
-func TestResolveConnectModeKeepsPreviousWhenAbsent(t *testing.T) {
-	if got := resolveConnectMode(true, true, nil); !got {
-		t.Fatal("absent field did not preserve previous split-tunnel mode")
+func TestPublicCoreRecoveryBackoffCaps(t *testing.T) {
+	if got := publicCoreRecoveryBackoff(1); got != 5*time.Second {
+		t.Fatalf("first backoff = %s", got)
 	}
-}
-
-func TestResolveConnectModeExplicitlyOverrides(t *testing.T) {
-	if got := resolveConnectMode(true, true, boolPtr(false)); got {
-		t.Fatal("explicit false did not select full corporate tunnel")
-	}
-}
-
-func TestResolveConnectModeDefaultsBeforeFirstConnect(t *testing.T) {
-	if got := resolveConnectMode(false, false, nil); got {
-		t.Fatal("first connect without a field should default to full tunnel")
+	if got := publicCoreRecoveryBackoff(100); got != time.Minute {
+		t.Fatalf("capped backoff = %s", got)
 	}
 }

@@ -14,6 +14,8 @@ import (
 
 const (
 	bootstrapDNSTag    = "crosslink-bootstrap-dns"
+	domesticDNSTag     = "crosslink-domestic-doh"
+	domesticDoHURL     = "https://dns.alidns.com/dns-query"
 	publicDNSTagPrefix = "crosslink-public-doh-"
 )
 
@@ -25,7 +27,7 @@ var detectPhysicalInterface = func() (string, error) {
 	return direct.ResolvedIfaceName(), nil
 }
 
-func buildDNSServers(values []string, publicOutbound, directInterface string) ([]any, error) {
+func buildDNSServers(values []string, publicOutbounds []string, directInterface string) ([]any, error) {
 	if directInterface == "" {
 		resolved, err := detectPhysicalInterface()
 		if err != nil {
@@ -36,22 +38,27 @@ func buildDNSServers(values []string, publicOutbound, directInterface string) ([
 	if len(values) == 0 {
 		values = appconfig.ProxyDoHDefaults()
 	}
-	publicTags := make([]string, 0, len(values))
-	publicServers := make([]any, 0, len(values))
-	for index, raw := range values {
-		tag := publicDNSTagPrefix + strconv.Itoa(index+1)
-		detour := publicOutbound
-		bindInterface := ""
-		if detour == "" || detour == directTag {
-			detour = ""
-			bindInterface = directInterface
+	egresses := append([]string(nil), publicOutbounds...)
+	if len(egresses) == 0 {
+		egresses = []string{""}
+	}
+	publicTags := make([]string, 0, len(values)*len(egresses))
+	publicServers := make([]any, 0, len(values)*len(egresses))
+	for upstreamIndex, raw := range values {
+		for egressIndex, outbound := range egresses {
+			tag := fmt.Sprintf("%s%d-%d", publicDNSTagPrefix, upstreamIndex+1, egressIndex+1)
+			bindInterface := ""
+			if outbound == "" || outbound == directTag {
+				outbound = ""
+				bindInterface = directInterface
+			}
+			server, err := dohServerOptions(raw, tag, outbound, bindInterface, bootstrapDNSTag)
+			if err != nil {
+				return nil, fmt.Errorf("public DoH %d via egress %d: %w", upstreamIndex+1, egressIndex+1, err)
+			}
+			publicTags = append(publicTags, tag)
+			publicServers = append(publicServers, server)
 		}
-		server, err := dohServerOptions(raw, tag, detour, bindInterface, bootstrapDNSTag)
-		if err != nil {
-			return nil, fmt.Errorf("public DoH %d: %w", index+1, err)
-		}
-		publicTags = append(publicTags, tag)
-		publicServers = append(publicServers, server)
 	}
 	// Bootstrap resolves proxy/control hostnames only. It is deliberately a
 	// physical-interface UDP resolver: direct 1.1.1.1:443 is blocked on some
@@ -71,6 +78,10 @@ func buildDNSServers(values []string, publicOutbound, directInterface string) ([
 		"server_port":    port,
 		"bind_interface": directInterface,
 	}
+	domestic, err := dohServerOptions(domesticDoHURL, domesticDNSTag, "", directInterface, "")
+	if err != nil {
+		return nil, fmt.Errorf("domestic DoH: %w", err)
+	}
 	servers := []any{
 		map[string]any{
 			"type":              corpendpoint.DNSType,
@@ -78,6 +89,7 @@ func buildDNSServers(values []string, publicOutbound, directInterface string) ([
 			"public_transports": publicTags,
 		},
 		bootstrap,
+		domestic,
 	}
 	servers = append(servers, publicServers...)
 	return servers, nil
@@ -131,6 +143,8 @@ func proxyDoHDialHost(host string) string {
 		return "1.1.1.1"
 	case "dns.google":
 		return "8.8.8.8"
+	case "dns.alidns.com":
+		return "223.5.5.5"
 	default:
 		return host
 	}

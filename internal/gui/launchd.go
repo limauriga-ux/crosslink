@@ -292,6 +292,52 @@ func (s *Service) darwinServiceNeedsUpdate(req LaunchServiceRequest) bool {
 	return !privilegedHelperMatches(req.BinaryPath, s.daemonSHA256)
 }
 
+// ensurePrivilegedDaemonCurrent replaces or restarts the root-owned helper
+// when it still runs an older embedded daemon. A config write must never reach
+// a stale helper: the old daemon parses the freshly written schema and rejects
+// it ("reload config: parse config: json: unknown field"), the GUI rolls the
+// file back, and every save keeps failing until the helper is refreshed. This
+// situation is reachable by dismissing the admin prompt during the upgrade
+// flow, then changing any setting while the previous helper stays alive.
+func (s *Service) ensurePrivilegedDaemonCurrent() CommandResult {
+	if runtime.GOOS != "darwin" || s.daemonSHA256 == "" {
+		return CommandResult{OK: true}
+	}
+	// A missing helper is not stale: nothing privileged can be running from
+	// it, and the normal install flow creates it with the current binary.
+	helperInfo, err := os.Lstat(s.daemonPath)
+	if err != nil || !helperInfo.Mode().IsRegular() {
+		return CommandResult{OK: true}
+	}
+	if !s.daemonReplaced && privilegedHelperMatches(s.daemonPath, s.daemonSHA256) {
+		return CommandResult{OK: true}
+	}
+	managed, err := s.managedLaunchServiceRequest(LaunchServiceRequest{})
+	if err != nil {
+		return CommandResult{OK: false, Summary: err.Error()}
+	}
+	var res CommandResult
+	if !privilegedHelperMatches(s.daemonPath, s.daemonSHA256) {
+		res = s.installDarwinLaunchService(managed)
+	} else {
+		// The on-disk helper matches this build but launchd still runs the
+		// previous one from memory; kickstart picks the new binary up.
+		res = s.startDarwinLaunchService(managed)
+	}
+	if !res.OK {
+		detail := strings.TrimSpace(res.Summary)
+		if detail == "" {
+			detail = strings.TrimSpace(res.Details)
+		}
+		summary := "privileged helper is stale and could not be updated"
+		if detail != "" {
+			summary += ": " + detail
+		}
+		return CommandResult{OK: false, Summary: summary, Details: res.Details, ExitCode: res.ExitCode}
+	}
+	return CommandResult{OK: true}
+}
+
 func validateDaemonSource(path, expectedSHA256 string) error {
 	if len(expectedSHA256) != sha256.Size*2 {
 		return fmt.Errorf("embedded daemon SHA-256 is unavailable")

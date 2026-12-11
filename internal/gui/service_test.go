@@ -2,6 +2,8 @@ package gui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -288,6 +290,75 @@ func TestSaveConfigRollsBackWhenCoreReloadFails(t *testing.T) {
 	}
 	if string(restored) != string(previous) {
 		t.Fatalf("config after failed reload = %s, want %s", restored, previous)
+	}
+}
+
+func newStaleHelperService(t *testing.T, runner *fakeRunner) *Service {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("privileged helper refresh is darwin-only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	daemonBytes := []byte("staged-daemon")
+	sum := sha256.Sum256(daemonBytes)
+	daemonPath := filepath.Join(home, ".crosslink", "bin", "crosslink-daemon")
+	if err := os.MkdirAll(filepath.Dir(daemonPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daemonPath, daemonBytes, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// The privileged helper exists on disk but was never built from this
+	// release, so its SHA-256 cannot match the embedded daemon.
+	helperPath := filepath.Join(home, "privileged-helper")
+	if err := os.WriteFile(helperPath, []byte("old-helper"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return NewService(Options{
+		DaemonPath:           daemonPath,
+		DaemonSHA256:         hex.EncodeToString(sum[:]),
+		PrivilegedDaemonPath: helperPath,
+		ConfigPath:           filepath.Join(home, ".crosslink", "config.json"),
+		Runner:               runner,
+	})
+}
+
+func TestSaveConfigRefreshesStalePrivilegedHelperBeforeWrite(t *testing.T) {
+	runner := &fakeRunner{}
+	svc := newStaleHelperService(t, runner)
+
+	res := svc.SaveConfig("", config.DefaultConfig())
+	if !res.OK {
+		t.Fatalf("SaveConfig = %+v", res)
+	}
+	var sawInstall bool
+	for _, call := range runner.calls {
+		if call.Path == "osascript" && strings.Contains(strings.Join(call.Args, " "), "install") {
+			sawInstall = true
+		}
+	}
+	if !sawInstall {
+		t.Fatalf("SaveConfig did not refresh the stale privileged helper; calls = %+v", runner.calls)
+	}
+	if _, err := os.Stat(svc.configPath); err != nil {
+		t.Fatalf("config was not written after helper refresh: %v", err)
+	}
+}
+
+func TestSaveConfigRefusesWriteWhenHelperRefreshFails(t *testing.T) {
+	runner := &fakeRunner{next: RunResult{OK: false, ExitCode: 1, Stderr: "User canceled.\n"}}
+	svc := newStaleHelperService(t, runner)
+
+	res := svc.SaveConfig("", config.DefaultConfig())
+	if res.OK {
+		t.Fatal("SaveConfig unexpectedly succeeded against a stale helper")
+	}
+	if !strings.Contains(strings.Join(res.Errors, " "), "stale") {
+		t.Fatalf("SaveConfig errors = %v, want stale-helper hint", res.Errors)
+	}
+	if _, err := os.Stat(svc.configPath); !os.IsNotExist(err) {
+		t.Fatalf("config written despite failed helper refresh: %v", err)
 	}
 }
 

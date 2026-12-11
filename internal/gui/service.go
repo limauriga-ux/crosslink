@@ -174,6 +174,9 @@ func (s *Service) SaveConfig(path string, cfg *config.Config) ValidationResult {
 	if err := cfg.EnsureDataDir(); err != nil {
 		return ValidationResult{OK: false, Errors: []string{err.Error()}}
 	}
+	if refresh := s.ensurePrivilegedDaemonCurrent(); !refresh.OK {
+		return ValidationResult{OK: false, Errors: []string{refresh.Summary}}
+	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return ValidationResult{OK: false, Errors: []string{err.Error()}}
@@ -248,6 +251,9 @@ func (s *Service) SaveProxyProfile(content string) ProxyProfileResult {
 	normalized, report, err := profile.Normalize([]byte(content))
 	if err != nil {
 		return ProxyProfileResult{OK: false, Path: path, Error: err.Error()}
+	}
+	if refresh := s.ensurePrivilegedDaemonCurrent(); !refresh.OK {
+		return ProxyProfileResult{OK: false, Path: path, Error: refresh.Summary}
 	}
 	previous, previousErr := os.ReadFile(expandHome(path))
 	previousExists := previousErr == nil
@@ -324,6 +330,12 @@ func (s *Service) SaveRulePlan(prepend, appendRules []string) RulePlanResult {
 		return result
 	}
 
+	if refresh := s.ensurePrivilegedDaemonCurrent(); !refresh.OK {
+		result := rulePlanResult(path, plan, context)
+		result.OK = false
+		result.Error = refresh.Summary
+		return result
+	}
 	previous, previousErr := os.ReadFile(expandHome(path))
 	previousExists := previousErr == nil
 	if previousErr != nil && !errors.Is(previousErr, os.ErrNotExist) {

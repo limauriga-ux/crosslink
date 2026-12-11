@@ -8,7 +8,7 @@ CrossLink 是 macOS Apple Silicon 上的统一网络客户端。它只用一个 
 
 国内域名和中国 IP 默认直连。没有命中企业规则、OpenVPN 规则或显式代理规则的海外流量，才走公网代理。
 
-最新版本：[v0.4.0](https://github.com/limauriga-ux/crosslink/releases/tag/v0.4.0)
+最新版本：[v0.4.1](https://github.com/limauriga-ux/crosslink/releases/tag/v0.4.1)
 
 | 项目 | 要求 |
 |---|---|
@@ -19,7 +19,7 @@ CrossLink 是 macOS Apple Silicon 上的统一网络客户端。它只用一个 
 安装包 SHA-256：
 
 ```text
-533bf6e85b24edf9e5b5692b6d0b3341d4593d3b154dfe04868b3a759b07f905  CrossLink-v0.4.0-darwin-arm64.dmg
+c89c6bdb95bbf08847bba91be1dd4f99f5876c5b68cf22cb4deed9ea0ce7e0d3  CrossLink-v0.4.1-darwin-arm64.dmg
 ```
 
 CrossLink 只适用于组织明确允许使用第三方客户端的 CorpLink 环境。它不实现、也不绕过官方客户端的终端合规、设备姿态、EDR 或动态准入。

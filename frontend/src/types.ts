@@ -229,6 +229,9 @@ export interface VPNStatusResult {
   corporate_domain_count?: number
   corporate_ignored_public_routes?: number
   corporate_ignored_public_domains?: number
+  // Claimed enterprise suffixes that actually resolve to public addresses.
+  // Each one needs a DIRECT rule if it must stay reachable.
+  corporate_swallowed_public_domains?: string[]
   error?: string
   // Diagnostics mirrored from the daemon (see daemonipc.VPNStatusDTO).
   daemon_version?: string

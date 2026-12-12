@@ -14,7 +14,6 @@ import (
 
 	"github.com/limauriga-ux/crosslink/internal/wgdevice"
 	"go4.org/netipx"
-	"golang.org/x/net/publicsuffix"
 )
 
 var ErrUnavailable = errors.New("corporate tunnel is unavailable")
@@ -151,16 +150,27 @@ type Runtime struct {
 	publicAuth           atomic.Pointer[publicAuthSnapshot]
 	openVPNClaims        atomic.Pointer[openVPNClaimSnapshot]
 	corporateDomainScope atomic.Pointer[corporateDomainScopeSnapshot]
-	routePolicyMu        sync.Mutex
-	authPolicyMu         sync.Mutex
-	routeEpoch           atomic.Uint64
-	lastSuccess          atomic.Int64
+	// autoAccept holds server-pushed suffixes that a completed classification
+	// pass proved safe. It is separate from routes because it arrives later and
+	// must never race a route snapshot publication. See domain_auto.go.
+	autoAccept    atomic.Pointer[autoAcceptSnapshot]
+	routePolicyMu sync.Mutex
+	authPolicyMu  sync.Mutex
+	routeEpoch    atomic.Uint64
+	// tunnelGeneration advances only when a corporate data plane is adopted or
+	// torn down. Auto-accept evidence is keyed to it, so a reconnect cannot
+	// inherit domains justified by a previous tunnel's DNS.
+	tunnelGeneration atomic.Uint64
+	lastSuccess      atomic.Int64
 }
 
 func NewRuntime() *Runtime {
 	r := &Runtime{}
 	r.routes.Store(&routeSnapshot{prefixes: emptyIPSet(), dnsEnvironment: "0"})
 	r.publicAuth.Store(&publicAuthSnapshot{dnsEnvironment: "0"})
+	// Generations start at one so zero always means "no tunnel has attached",
+	// which a classification pass can never claim evidence against.
+	r.tunnelGeneration.Store(1)
 	return r
 }
 
@@ -185,6 +195,10 @@ func (r *Runtime) Acquire() (*Lease, error) {
 // Adopt atomically publishes a fully initialized userspace WireGuard device.
 // Existing flows may finish on the old generation; new flows use next.
 func (r *Runtime) Adopt(next *wgdevice.Device, routes, domains []string, dnsServers []netip.Addr, fullTunnel bool) {
+	// Advancing the generation before publishing the new route snapshot makes
+	// every classification pass started for the previous tunnel stale: its
+	// evidence describes a DNS server this device never had.
+	r.invalidateAutoAccepted()
 	r.UpdateRoutes(routes, domains, dnsServers, fullTunnel)
 	old := r.current.Swap(&generation{device: next})
 	old.retire()
@@ -192,9 +206,13 @@ func (r *Runtime) Adopt(next *wgdevice.Device, routes, domains []string, dnsServ
 
 // Deactivate removes the active data plane but retains the last route snapshot
 // to preserve fail-closed classification during reconnect or logout.
+// Auto-accepted pushed domains are released instead: their evidence came from
+// the corporate DNS that just went away, and a stale claim would keep pointing
+// ordinary public traffic at a dead tunnel.
 func (r *Runtime) Deactivate() {
 	old := r.current.Swap(nil)
 	old.retire()
+	r.invalidateAutoAccepted()
 }
 
 func (r *Runtime) Close() {
@@ -211,7 +229,7 @@ func (r *Runtime) SetCorporateDomainScope(exactDomains, domainSuffixes []string)
 		if domain == "" {
 			continue
 		}
-		if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+		if isPublicSuffixDomain(domain) {
 			continue
 		}
 		scope.exactDomains[domain] = struct{}{}
@@ -222,7 +240,7 @@ func (r *Runtime) SetCorporateDomainScope(exactDomains, domainSuffixes []string)
 		if domain == "" {
 			continue
 		}
-		if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+		if isPublicSuffixDomain(domain) {
 			continue
 		}
 		if _, exists := seenSuffixes[domain]; exists {
@@ -247,6 +265,31 @@ func (r *Runtime) SetCorporateDomainScope(exactDomains, domainSuffixes []string)
 		})
 	}
 	r.corporateDomainScope.Store(scope)
+}
+
+// CorporateDomainScope returns the explicit CORP ownership normalised the same
+// way SetCorporateDomainScope stores it, so a classification pass applies the
+// user's rule file exactly as routing does.
+func (r *Runtime) CorporateDomainScope() DomainScope {
+	scope := r.corporateDomainScope.Load()
+	if scope == nil {
+		return DomainScope{ExactDomains: map[string]struct{}{}}
+	}
+	exact := make(map[string]struct{}, len(scope.exactDomains))
+	for domain := range scope.exactDomains {
+		exact[domain] = struct{}{}
+	}
+	return DomainScope{
+		ExactDomains:   exact,
+		DomainSuffixes: append([]string(nil), scope.domainSuffixes...),
+	}
+}
+
+// TunnelGeneration returns the current corporate data-plane generation. A
+// classification pass records the value it started with so its result is
+// dropped if the tunnel was replaced or torn down in the meantime.
+func (r *Runtime) TunnelGeneration() uint64 {
+	return r.tunnelGeneration.Load()
 }
 
 func (r *Runtime) UpdateRoutes(routes, domains []string, dnsServers []netip.Addr, fullTunnel bool) {
@@ -294,7 +337,7 @@ func (r *Runtime) UpdateRoutes(routes, domains []string, dnsServers []netip.Addr
 			if domain == "" {
 				continue
 			}
-			if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+			if isPublicSuffixDomain(domain) {
 				stats.IgnoredPublicSuffixes++
 				continue
 			}
@@ -314,11 +357,7 @@ func (r *Runtime) UpdateRoutes(routes, domains []string, dnsServers []netip.Addr
 			if domain == "" {
 				continue
 			}
-			isPublicSuffix := false
-			if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
-				isPublicSuffix = true
-			}
-			if isPublicSuffix || !scope.match(domain) {
+			if isPublicSuffixDomain(domain) || !scope.match(domain) {
 				stats.IgnoredPublicSuffixes++
 			}
 		}
@@ -530,13 +569,26 @@ func (r *Runtime) MatchDomain(domain string) bool {
 	if snapshot == nil {
 		return false
 	}
-	return snapshot.fullTunnel || matchCorporateDomain(snapshot, domain)
+	if snapshot.fullTunnel || matchCorporateDomain(snapshot, domain) {
+		return true
+	}
+	return r.matchAutoAccepted(canonicalDomain(domain))
 }
 
 // MatchCorporateDomain checks only the bounded enterprise-domain scope used
-// for split DNS. Public names always continue to public DNS.
+// for split DNS. Public names always continue to public DNS. Server-pushed
+// suffixes enter this scope only after a classification pass accepted them.
 func (r *Runtime) MatchCorporateDomain(domain string) bool {
-	return matchCorporateDomain(r.routes.Load(), domain)
+	// An OpenVPN-owned suffix must keep answering through the OpenVPN tunnel
+	// even after a classification pass accepted a same-suffix CorpLink claim;
+	// MatchDomain applies the same precedence to routing.
+	if r.openVPNClaimsDomain(domain) {
+		return false
+	}
+	if matchCorporateDomain(r.routes.Load(), domain) {
+		return true
+	}
+	return r.matchAutoAccepted(canonicalDomain(domain))
 }
 
 func matchCorporateDomain(snapshot *routeSnapshot, domain string) bool {

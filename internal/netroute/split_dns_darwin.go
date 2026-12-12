@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -41,7 +42,11 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 	for rawDomain, rawServers := range policies {
 		domain, err := normalizeResolverDomain(rawDomain)
 		if err != nil {
-			return err
+			// One unrepresentable suffix must not strand the previous tunnel's
+			// resolver files: skip it and reconcile everything else. The abort
+			// is reserved for filesystem faults below.
+			log.Printf("[split-dns] skipping unusable suffix: %v", err)
+			continue
 		}
 		servers := canonicalResolverServers(rawServers)
 		if len(servers) == 0 {

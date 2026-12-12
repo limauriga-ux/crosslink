@@ -166,6 +166,7 @@ func (m *Manager) ConnectOpenVPN(profile openvpnprofile.Profile, username, passw
 	}
 	m.openVPN = candidate
 	m.syncOpenVPNClaimsLocked()
+	m.refreshOrganizationSuffixesLocked()
 	if err := m.startCoreLocked(); err != nil {
 		m.openVPN = previous
 		m.syncOpenVPNClaimsLocked()
@@ -195,6 +196,7 @@ func (m *Manager) DisconnectOpenVPN() error {
 	}
 	m.openVPN = nil
 	m.syncOpenVPNClaimsLocked()
+	m.refreshOrganizationSuffixesLocked()
 	if !wasRunning {
 		m.clearOpenVPNChallengeLocked()
 		return nil

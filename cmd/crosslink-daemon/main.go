@@ -371,6 +371,28 @@ func runWithContext(ctx context.Context) error {
 	configState := newDaemonConfigState(cfg, paths.ConfigPath)
 	corplinkMgr := corplink.NewManagerWithConfig(paths.Session, cfg.Corplink)
 	vpnMgr := vpnpkg.New(cfg)
+	// Seed the organization family before the first CorpLink connect. A
+	// colleague who only uses CorpLink never opens the OpenVPN page, and
+	// without this seed the family stays empty until they do.
+	if dataDir, profilePath, err := cfg.OpenVPNProfilePath(); err == nil {
+		if managed, err := openvpnprofile.LoadManaged(dataDir, profilePath); err == nil {
+			vpnMgr.SeedOrganizationProfile(managed)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[openvpn] cannot read managed profile for organization scope: %v", err)
+		}
+	}
+	vpnMgr.SetCorporateDNSScopeObserver(func() {
+		// The classification pass publishes from its own goroutine, while
+		// reconcileEnterpriseSplitDNS takes the lifecycle lock. Run the render
+		// here so the callback never blocks the publisher.
+		go reconcileEnterpriseSplitDNS(vpnMgr)
+	})
+	// Sweep before anything can connect: a daemon that died mid-session leaves
+	// CrossLink-owned /etc/resolver files pointing at a corporate DNS that is no
+	// longer reachable. Cleaning up at startup bounds that window to a crash.
+	if err := syncManagedSplitDNS(nil); err != nil {
+		log.Printf("[dns] startup split DNS sweep: %v", err)
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -882,21 +904,22 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		ps := vm.ProbeStats()
 		publicStatus := vm.PublicProxyStatus()
 		return daemonipc.Response{OK: true, Data: daemonipc.VPNStatusDTO{
-			DaemonVersion:                 Version,
-			Connected:                     st.Connected,
-			Reconnecting:                  st.Reconnecting,
-			NodeName:                      st.NodeName,
-			VpnIP:                         st.VpnIP,
-			DNS:                           st.DNS,
-			Protocol:                      st.Protocol,
-			ConnectedAt:                   st.ConnectedAt,
-			MixedAddr:                     st.MixedAddr,
-			RouteModeKnown:                st.RouteModeKnown,
-			FollowSplitRoutes:             st.FollowSplitRoutes,
-			CorporateRouteCount:           st.CorporateRouteCount,
-			CorporateDomainCount:          st.CorporateDomainCount,
-			CorporateIgnoredPublicRoutes:  st.CorporateIgnoredPublicRoutes,
-			CorporateIgnoredPublicDomains: st.CorporateIgnoredPublicDomains,
+			DaemonVersion:                   Version,
+			Connected:                       st.Connected,
+			Reconnecting:                    st.Reconnecting,
+			NodeName:                        st.NodeName,
+			VpnIP:                           st.VpnIP,
+			DNS:                             st.DNS,
+			Protocol:                        st.Protocol,
+			ConnectedAt:                     st.ConnectedAt,
+			MixedAddr:                       st.MixedAddr,
+			RouteModeKnown:                  st.RouteModeKnown,
+			FollowSplitRoutes:               st.FollowSplitRoutes,
+			CorporateRouteCount:             st.CorporateRouteCount,
+			CorporateDomainCount:            st.CorporateDomainCount,
+			CorporateIgnoredPublicRoutes:    st.CorporateIgnoredPublicRoutes,
+			CorporateIgnoredPublicDomains:   st.CorporateIgnoredPublicDomains,
+			CorporateSwallowedPublicDomains: st.CorporateSwallowedPublicDomains,
 
 			CoreRunning:               publicStatus.CoreRunning,
 			CoreStartError:            publicStatus.CoreStartError,

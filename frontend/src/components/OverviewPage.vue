@@ -658,6 +658,10 @@ const probeOutcome = computed(() => {
   return map[outcome] ?? { label: outcome || '—', cls: '' }
 })
 
+// Claimed by a CORP rule or the company domain family, but its corporate DNS
+// answer is a public address; see ClassifyPushedDomains.
+const swallowedDomains = computed(() => diag.value?.corporate_swallowed_public_domains ?? [])
+
 const diagRows = computed(() => {
   const d = diag.value
   if (!d) return []
@@ -677,8 +681,17 @@ const diagRows = computed(() => {
     { label: '上次判死', value: d.last_dead_reason ? `${d.last_dead_reason}（${timeAgo(d.last_dead_at)}）` : '—' },
     { label: '最近探针', value: timeAgo(d.probe_last_at) },
     { label: 'Daemon 版本', value: d.daemon_version || '—' },
+    // Claimed by a CORP rule or the company domain family, yet its corporate
+    // DNS answer is a public address: the enterprise link cannot carry it, so
+    // it reads as "this site stopped loading" until a DIRECT rule is added.
+    {
+      label: '被企业链路接管的公网域名',
+      value: swallowedDomains.value.length ? swallowedDomains.value.join('、') : '—',
+      cls: swallowedDomains.value.length ? 'diag-warn' : '',
+    },
   ]
 })
+
 </script>
 
 <template>

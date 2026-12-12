@@ -14,6 +14,7 @@ import (
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
 	"github.com/limauriga-ux/crosslink/internal/netroute"
+	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
 	"github.com/limauriga-ux/crosslink/internal/wgdevice"
 
 	box "github.com/sagernet/sing-box"
@@ -62,6 +63,9 @@ type Status struct {
 	CorporateDomainCount          int
 	CorporateIgnoredPublicRoutes  int
 	CorporateIgnoredPublicDomains int
+	// CorporateSwallowedPublicDomains names claimed suffixes whose answer is a
+	// public address. Each one needs a DIRECT rule; see SwallowedDomains.
+	CorporateSwallowedPublicDomains []string
 }
 
 type ProbeStats struct {
@@ -127,25 +131,201 @@ type Manager struct {
 	corporateDNSDomains []string
 	directDNSDomains    []string
 	directDNSServers    []netip.Addr
-	lastRx              int64
-	probe               probeState
-	proxySelections     map[string]string
-	proxyDelays         proxyDelayStore
-	probeStop           chan struct{}
-	probeDone           chan struct{}
-	lastDeadAt          atomic.Int64
-	lastDeadWhy         atomic.Value
+	// organizationSuffixes is the company's registrable domain family, derived
+	// once per tunnel connect from the managed OpenVPN profile. Pushed CorpLink
+	// suffixes under it are claimed automatically; see classifyPushedDomains.
+	organizationSuffixes []string
+	// resolvePushedDomain answers A records through the corporate tunnel. A
+	// field, so tests classify without a live WireGuard device; New installs
+	// corpendpoint.TunnelResolver so production classification uses the tunnel.
+	resolvePushedDomain corpendpoint.Resolver
+	// cancelClassify stops the pass in flight when a newer one starts, so a
+	// flapping reconnect cannot stack probes against a dead resolver.
+	cancelClassify func()
+	// onCorporateDNSScopeChanged lets the daemon rewrite split-DNS resolver
+	// files after a classification pass adds or drops suffixes. Set once.
+	onCorporateDNSScopeChanged func()
+	lastRx                     int64
+	probe                      probeState
+	proxySelections            map[string]string
+	proxyDelays                proxyDelayStore
+	probeStop                  chan struct{}
+	probeDone                  chan struct{}
+	lastDeadAt                 atomic.Int64
+	lastDeadWhy                atomic.Value
 }
 
 func New(cfg *appconfig.Config) *Manager {
+	runtime := corpendpoint.NewRuntime()
 	m := &Manager{
-		cfg:             cfg,
-		runtime:         corpendpoint.NewRuntime(),
-		proxySelections: loadProxySelections(cfg),
+		cfg:                 cfg,
+		runtime:             runtime,
+		proxySelections:     loadProxySelections(cfg),
+		resolvePushedDomain: corpendpoint.TunnelResolver(runtime),
 	}
 	m.probe.lastOutcome.Store("")
 	m.lastDeadWhy.Store("")
 	return m
+}
+
+// SetCorporateDNSScopeObserver installs the callback that re-renders split-DNS
+// resolver files after an asynchronous classification pass changes the set of
+// claimed corporate suffixes. The daemon sets it once at construction.
+func (m *Manager) SetCorporateDNSScopeObserver(observer func()) {
+	m.mu.Lock()
+	m.onCorporateDNSScopeChanged = observer
+	m.mu.Unlock()
+}
+
+// AutoAcceptedDomains returns the server-pushed suffixes claimed for the live
+// tunnel, sorted. Empty until a classification pass completes.
+func (m *Manager) AutoAcceptedDomains() []string {
+	return m.runtime.AutoAcceptedDomains()
+}
+
+// SwallowedDomains lists claimed suffixes that resolve to public addresses.
+// Published for the GUI and for scripts that audit a colleague's routing.
+func (m *Manager) SwallowedDomains() []corpendpoint.DomainVerdict {
+	return m.runtime.SwallowedDomains()
+}
+
+// AutoAcceptVerdicts exposes why each pushed suffix was claimed or rejected.
+func (m *Manager) AutoAcceptVerdicts() (accepted, rejected []corpendpoint.DomainVerdict) {
+	return m.runtime.AutoAcceptVerdicts()
+}
+
+// classifyPushedDomains runs one auto-accept pass off the caller's goroutine.
+// It reads the route fields the lifecycle lock protects, then classifies in the
+// background so a dead corporate resolver can never delay a connect.
+func (m *Manager) classifyPushedDomains() {
+	m.lifecycleMu.Lock()
+	domains := append([]string(nil), m.lastDomains...)
+	organization := append([]string(nil), m.organizationSuffixes...)
+	resolve := m.resolvePushedDomain
+	observer := m.onCorporateDNSScopeChanged
+	generation := m.runtime.TunnelGeneration()
+	// One pass at a time: a flapping reconnect would otherwise leave several
+	// passes probing a resolver that is already gone.
+	if m.cancelClassify != nil {
+		m.cancelClassify()
+		m.cancelClassify = nil
+	}
+	if len(domains) > 0 && resolve != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.cancelClassify = cancel
+		scope := m.runtime.CorporateDomainScope()
+		previous := m.runtime.PublicAnswerEvidence()
+		go m.publishClassifiedDomains(ctx, cancel, generation, domains, scope, organization, resolve, previous, observer)
+	}
+	m.lifecycleMu.Unlock()
+}
+
+// publishClassifiedDomains runs the probes and publishes the outcome. Status is
+// refreshed even when the accepted set is unchanged, because a repeated pass
+// can still update the per-domain evidence the GUI shows.
+func (m *Manager) publishClassifiedDomains(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	generation uint64,
+	domains []string,
+	scope corpendpoint.DomainScope,
+	organization []string,
+	resolve corpendpoint.Resolver,
+	previous map[string]bool,
+	observer func(),
+) {
+	defer cancel()
+	result := corpendpoint.ClassifyPushedDomainsWithEvidence(ctx, domains, scope, organization, resolve, previous)
+	changed := m.runtime.PublishAutoAccepted(generation, result)
+	if ctx.Err() != nil || m.runtime.TunnelGeneration() != generation {
+		// A newer pass owns the diagnostics now; publishing this one's status
+		// would describe a tunnel that is already gone.
+		return
+	}
+	if changed {
+		log.Printf("[core] auto-accepted corporate domains: %s", strings.Join(m.runtime.AutoAcceptedDomains(), ","))
+	}
+	if swallowed := m.runtime.SwallowedDomains(); len(swallowed) > 0 {
+		names := make([]string, 0, len(swallowed))
+		for _, verdict := range swallowed {
+			names = append(names, verdict.Domain+"("+string(verdict.Reason)+")")
+		}
+		// These are public addresses claimed by the enterprise link; each one
+		// is a DIRECT rule the operator has not written yet.
+		log.Printf("[core] WARNING claimed domains with public answers: %s", strings.Join(names, ","))
+	}
+	policyStats := m.runtime.PolicyStats()
+	m.mu.Lock()
+	m.status.CorporateDomainCount = policyStats.EffectiveDomains
+	m.mu.Unlock()
+	m.refreshSwallowedDomainsLocked()
+	// The observer rewrites the resolver files; it must run outside
+	// lifecycleMu because it takes the lifecycle lock itself.
+	if observer != nil {
+		observer()
+	}
+}
+
+// SeedOrganizationProfile installs the organization family from the managed
+// OpenVPN profile without activating that tunnel. CorpLink-only users keep the
+// family after a restart, so their pushed suffixes are claimed on the same terms
+// as a colleague who also uses OpenVPN.
+func (m *Manager) SeedOrganizationProfile(profile openvpnprofile.Profile) {
+	var remotes []string
+	for _, remote := range profile.Remotes {
+		remotes = append(remotes, remote.Server)
+	}
+	next := corpendpoint.OrganizationSuffixes(profile.Domains, remotes)
+	if len(next) == 0 {
+		return
+	}
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.openVPN != nil || domainsEqualIgnoreOrder(next, m.organizationSuffixes) {
+		// An active OpenVPN profile owns the family; it is derived from the same
+		// source on connect.
+		return
+	}
+	m.organizationSuffixes = next
+}
+
+// refreshOrganizationSuffixesLocked re-derives the company domain family after
+// the managed OpenVPN profile changes, and releases auto-accepted evidence that
+// the previous family justified. Guarded by lifecycleMu.
+func (m *Manager) refreshOrganizationSuffixesLocked() {
+	var domains []string
+	var remotes []string
+	if m.openVPN != nil {
+		domains = m.openVPN.profile.Domains
+		for _, remote := range m.openVPN.profile.Remotes {
+			remotes = append(remotes, remote.Server)
+		}
+	}
+	next := corpendpoint.OrganizationSuffixes(domains, remotes)
+	if domainsEqualIgnoreOrder(next, m.organizationSuffixes) {
+		return
+	}
+	m.organizationSuffixes = next
+	m.runtime.ReleaseAutoAccepted()
+	if len(m.lastDomains) > 0 && m.runtime.TunnelGeneration() > 0 {
+		m.classifyPushedDomains()
+	}
+}
+
+func domainsEqualIgnoreOrder(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(left))
+	for _, domain := range left {
+		seen[domain] = struct{}{}
+	}
+	for _, domain := range right {
+		if _, exists := seen[domain]; !exists {
+			return false
+		}
+	}
+	return true
 }
 
 // Start brings up the sing-box TUN and public proxy graph before CorpLink is
@@ -190,6 +370,7 @@ func (m *Manager) Connect(nodeName string, cc ConnectConfig) error {
 	}
 	m.runtime.Adopt(device, m.lastRoutes, m.lastDomains, m.lastDNS, false)
 	policyStats := m.runtime.PolicyStats()
+	go m.classifyPushedDomains()
 	m.restartProbeLocked()
 
 	protocol := "UDP"
@@ -506,6 +687,7 @@ func (m *Manager) DisconnectCorpLink() error {
 	m.lastDomains = nil
 	m.lastDNS = nil
 	m.lastValid = false
+	m.notifyCorporateDNSScopeChangedLocked()
 	return nil
 }
 
@@ -539,6 +721,13 @@ func (m *Manager) DisconnectForReconnect() (bool, error) {
 	m.status.Reconnecting = true
 	m.reconnecting = true
 	m.mu.Unlock()
+	// Deactivate dropped the auto-accepted evidence, so the diagnostic lists
+	// and the installed resolver files describe a tunnel that is already gone.
+	m.refreshSwallowedDomainsLocked()
+	m.mu.Lock()
+	m.status.CorporateDomainCount = len(m.corporateDNSDomains)
+	m.mu.Unlock()
+	m.notifyCorporateDNSScopeChangedLocked()
 	return m.instance != nil, nil
 }
 
@@ -560,12 +749,38 @@ func (m *Manager) SetReconnecting(value bool) {
 	m.mu.Unlock()
 }
 
+// refreshSwallowedDomainsLocked publishes the diagnostic list of claimed
+// suffixes that actually resolve to public addresses. Guarded by lifecycleMu.
+func (m *Manager) refreshSwallowedDomainsLocked() {
+	verdicts := m.runtime.SwallowedDomains()
+	var domains []string
+	for _, verdict := range verdicts {
+		domains = append(domains, verdict.Domain)
+	}
+	m.mu.Lock()
+	m.status.CorporateSwallowedPublicDomains = domains
+	m.mu.Unlock()
+}
+
+// notifyCorporateDNSScopeChangedLocked asks the daemon to rewrite the split-DNS
+// resolver files after a disconnect released claimed suffixes. The callback
+// takes the lifecycle lock itself, so it runs on its own goroutine.
+func (m *Manager) notifyCorporateDNSScopeChangedLocked() {
+	m.mu.Lock()
+	observer := m.onCorporateDNSScopeChanged
+	m.mu.Unlock()
+	if observer != nil {
+		go observer()
+	}
+}
+
 func (m *Manager) SetFollowSplitRoutes(_ bool) {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	m.lastFollow = true
 	m.lastValid = true
 	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
+	go m.classifyPushedDomains()
 	policyStats := m.runtime.PolicyStats()
 	m.mu.Lock()
 	m.status.RouteModeKnown = true
@@ -575,6 +790,7 @@ func (m *Manager) SetFollowSplitRoutes(_ bool) {
 	m.status.CorporateIgnoredPublicRoutes = policyStats.IgnoredPublicRoutes
 	m.status.CorporateIgnoredPublicDomains = policyStats.IgnoredPublicSuffixes
 	m.mu.Unlock()
+	m.refreshSwallowedDomainsLocked()
 	log.Printf("[core] corporate routing fixed to enterprise-only split mode: routes=%d domains=%d ignored_public_routes=%d ignored_public_domains=%d", policyStats.EffectiveRoutes, policyStats.EffectiveDomains, policyStats.IgnoredPublicRoutes, policyStats.IgnoredPublicSuffixes)
 }
 
@@ -584,6 +800,7 @@ func (m *Manager) UpdateSplitRoutes(routes, domains []string) {
 	m.lastRoutes = append([]string(nil), routes...)
 	m.lastDomains = append([]string(nil), domains...)
 	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
+	go m.classifyPushedDomains()
 	policyStats := m.runtime.PolicyStats()
 	m.mu.Lock()
 	m.status.CorporateRouteCount = policyStats.EffectiveRoutes
@@ -591,6 +808,7 @@ func (m *Manager) UpdateSplitRoutes(routes, domains []string) {
 	m.status.CorporateIgnoredPublicRoutes = policyStats.IgnoredPublicRoutes
 	m.status.CorporateIgnoredPublicDomains = policyStats.IgnoredPublicSuffixes
 	m.mu.Unlock()
+	m.refreshSwallowedDomainsLocked()
 }
 
 func (m *Manager) LastFollowSplitRoutes() (followSplitRoutes, ok bool) {
@@ -599,18 +817,25 @@ func (m *Manager) LastFollowSplitRoutes() (followSplitRoutes, ok bool) {
 	return m.lastFollow, m.lastValid
 }
 
-// CorporateDNSPolicy returns explicit CORP domains and suffixes with active
-// enterprise resolvers. Server-pushed public domains are deliberately absent.
+// CorporateDNSPolicy returns the enterprise suffixes that should resolve
+// through the corporate DNS: the explicit CORP rules plus every server-pushed
+// suffix a classification pass accepted. Pushed suffixes that resolved to
+// public addresses stay absent, so a public name never becomes split DNS.
 func (m *Manager) CorporateDNSPolicy() (domains []string, servers []netip.Addr, active bool) {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	m.mu.Lock()
 	connected := m.status.Connected
 	m.mu.Unlock()
-	if !connected || len(m.corporateDNSDomains) == 0 || len(m.lastDNS) == 0 {
+	if !connected || len(m.lastDNS) == 0 {
 		return nil, nil, false
 	}
-	return append([]string(nil), m.corporateDNSDomains...), append([]netip.Addr(nil), m.lastDNS...), true
+	domains = append([]string(nil), m.corporateDNSDomains...)
+	domains = append(domains, m.runtime.AutoAcceptedDomains()...)
+	if len(domains) == 0 {
+		return nil, nil, false
+	}
+	return domains, append([]netip.Addr(nil), m.lastDNS...), true
 }
 
 // DirectDNSPolicy returns explicit DIRECT domains with physical public

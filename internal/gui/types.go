@@ -285,19 +285,20 @@ type VPNStatusResult struct {
 	Reconnecting bool `json:"reconnecting,omitempty"`
 	// ReconnectBackoffTo is the unix timestamp at which the current
 	// auto-reconnect backoff expires. Zero means an attempt is not delayed.
-	ReconnectBackoffTo            int64  `json:"reconnect_backoff_to,omitempty"`
-	NodeName                      string `json:"node_name,omitempty"`
-	VpnIP                         string `json:"vpn_ip,omitempty"`
-	DNS                           string `json:"dns,omitempty"`
-	Protocol                      string `json:"protocol,omitempty"`
-	ConnectedAt                   int64  `json:"connected_at,omitempty"`
-	MixedAddr                     string `json:"mixed_addr,omitempty"`
-	RouteModeKnown                bool   `json:"route_mode_known,omitempty"`
-	FollowSplitRoutes             bool   `json:"follow_split_routes"`
-	CorporateRouteCount           int    `json:"corporate_route_count,omitempty"`
-	CorporateDomainCount          int    `json:"corporate_domain_count,omitempty"`
-	CorporateIgnoredPublicRoutes  int    `json:"corporate_ignored_public_routes,omitempty"`
-	CorporateIgnoredPublicDomains int    `json:"corporate_ignored_public_domains,omitempty"`
+	ReconnectBackoffTo              int64    `json:"reconnect_backoff_to,omitempty"`
+	NodeName                        string   `json:"node_name,omitempty"`
+	VpnIP                           string   `json:"vpn_ip,omitempty"`
+	DNS                             string   `json:"dns,omitempty"`
+	Protocol                        string   `json:"protocol,omitempty"`
+	ConnectedAt                     int64    `json:"connected_at,omitempty"`
+	MixedAddr                       string   `json:"mixed_addr,omitempty"`
+	RouteModeKnown                  bool     `json:"route_mode_known,omitempty"`
+	FollowSplitRoutes               bool     `json:"follow_split_routes"`
+	CorporateRouteCount             int      `json:"corporate_route_count,omitempty"`
+	CorporateDomainCount            int      `json:"corporate_domain_count,omitempty"`
+	CorporateIgnoredPublicRoutes    int      `json:"corporate_ignored_public_routes,omitempty"`
+	CorporateIgnoredPublicDomains   int      `json:"corporate_ignored_public_domains,omitempty"`
+	CorporateSwallowedPublicDomains []string `json:"corporate_swallowed_public_domains,omitempty"`
 
 	Error string `json:"error,omitempty"`
 

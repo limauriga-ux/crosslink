@@ -86,6 +86,34 @@ func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
 	}
 }
 
+// The daemon reconciles an empty policy before anything connects, to clear
+// resolver files a crashed predecessor left pointing at an unreachable
+// corporate DNS. Foreign resolver files must survive that sweep.
+func TestSyncManagedSplitDNSSweepsAllOwnedFilesForEmptyPolicy(t *testing.T) {
+	dir, flushes := useSplitDNSTestDir(t)
+	owned := []byte(splitDNSMarker + "nameserver 10.140.1.88\nport 53\ntimeout 2\n")
+	if err := os.WriteFile(filepath.Join(dir, "stepos.com"), owned, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	foreign := []byte("nameserver 192.0.2.53\n")
+	if err := os.WriteFile(filepath.Join(dir, "custom.example"), foreign, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SyncManagedSplitDNS(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "stepos.com")); !os.IsNotExist(err) {
+		t.Fatalf("stale managed resolver survived the sweep: %v", err)
+	}
+	if preserved, err := os.ReadFile(filepath.Join(dir, "custom.example")); err != nil || string(preserved) != string(foreign) {
+		t.Fatalf("foreign resolver changed: content=%q err=%v", preserved, err)
+	}
+	if *flushes != 1 {
+		t.Fatalf("sweep flushes = %d, want 1", *flushes)
+	}
+}
+
 func TestSyncManagedSplitDNSRetriesFailedCacheFlush(t *testing.T) {
 	useSplitDNSTestDir(t)
 	attempts := 0
@@ -146,8 +174,19 @@ func TestSyncManagedSplitDNSRejectsConflictsSymlinksAndPublicSuffixes(t *testing
 		t.Fatalf("symlink error = %v", err)
 	}
 
-	if err := SyncManagedSplitDNS(map[string][]netip.Addr{"com": {netip.MustParseAddr("10.140.1.88")}}); err == nil || !strings.Contains(err.Error(), "public suffix") {
-		t.Fatalf("public suffix error = %v", err)
+	mixed := map[string][]netip.Addr{
+		"cn":        {netip.MustParseAddr("114.114.114.114")},
+		"stepx.com": {netip.MustParseAddr("10.140.1.88")},
+	}
+	if err := SyncManagedSplitDNS(mixed); err != nil {
+		t.Fatalf("public suffix blocked sync: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cn")); !os.IsNotExist(err) {
+		t.Fatalf("public suffix resolver installed: %v", err)
+	}
+	installed, err := os.ReadFile(filepath.Join(dir, "stepx.com"))
+	if err != nil || !strings.Contains(string(installed), "nameserver 10.140.1.88") {
+		t.Fatalf("enterprise resolver = %q, err = %v", installed, err)
 	}
 }
 

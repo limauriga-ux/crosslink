@@ -228,8 +228,14 @@ func TestRuntimeYieldsOpenVPNClaims(t *testing.T) {
 	if !runtime.MatchDomain("git.internal.example") || !runtime.MatchAddress(netip.MustParseAddr("10.99.8.9")) {
 		t.Fatal("OpenVPN claims shadowed an unrelated CorpLink segment")
 	}
-	if !runtime.MatchCorporateDomain("git.corp.example") {
+	// Split DNS must agree with routing: answering through CorpLink's resolver
+	// for a name the OpenVPN tunnel owns would send the query to the wrong DNS
+	// server even though the data path is correct.
+	if runtime.MatchCorporateDomain("git.corp.example") {
 		t.Fatal("OpenVPN claims leaked into split-DNS selection")
+	}
+	if !runtime.MatchCorporateDomain("git.internal.example") {
+		t.Fatal("OpenVPN claims shadowed an unrelated CorpLink suffix in split DNS")
 	}
 
 	runtime.SetOpenVPNClaims(nil, nil)

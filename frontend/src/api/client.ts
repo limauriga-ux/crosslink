@@ -156,7 +156,6 @@ export const api = {
   cancelOpenVPNChallenge(challengeID: string): Promise<CommandResult> {
     return call('CancelOpenVPNChallenge', challengeID)
   },
-
   // Corplink auth & VPN methods
   isAuthenticated(): Promise<boolean> {
     return call('IsAuthenticated')

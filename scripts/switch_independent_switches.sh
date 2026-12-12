@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-VERSION="0.3.0-beta.15-overview-layout"
+VERSION="0.3.1-openvpn-login"
 DMG_NAME="CrossLink-v${VERSION}-darwin-arm64.dmg"
-DMG_SHA256="b2dbf40465ce809e3a297c45275187a3835f01821b6711c54dcd1cc2cae09435"
+DMG_SHA256="824fcc9425d37b4cca6288124d2bfb91e5304358edc18c8e794d18a64886b28a"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 LOCAL_DMG="$REPO_ROOT/dist/$DMG_NAME"

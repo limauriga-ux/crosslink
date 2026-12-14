@@ -27,9 +27,8 @@ func TestClassifyPushedDomainsPublishesAcceptedSuffixes(t *testing.T) {
 		// Only the unclaimed name reaches the resolver; it answers publicly.
 		return []netip.Addr{netip.MustParseAddr("142.250.1.1")}, nil
 	}
+	manager.classifyPushedDomainsLocked()
 	manager.lifecycleMu.Unlock()
-
-	manager.classifyPushedDomains()
 
 	select {
 	case <-published:
@@ -116,6 +115,27 @@ func TestSeedOrganizationProfileFillsFamilyWithoutActivating(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != "stepos.com" {
 		t.Fatalf("organization suffixes = %v", got)
+	}
+}
+
+func TestOpenVPNFamilyRefreshDuringCorpConnection(t *testing.T) {
+	m := New(appconfig.DefaultConfig())
+	published := make(chan struct{}, 1)
+	m.SetCorporateDNSScopeObserver(func() { published <- struct{}{} })
+	go func() {
+		m.lifecycleMu.Lock()
+		defer m.lifecycleMu.Unlock()
+		m.lastDomains = []string{"intranet.example.com"}
+		m.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{Domains: []string{"example.com"}}}
+		m.refreshOrganizationSuffixesLocked()
+	}()
+	select {
+	case <-published:
+	case <-time.After(3 * time.Second):
+		t.Fatal("changing the OpenVPN family blocked the running CorpLink manager")
+	}
+	if got := m.AutoAcceptedDomains(); len(got) != 1 || got[0] != "intranet.example.com" {
+		t.Fatalf("claimed domains = %v", got)
 	}
 }
 

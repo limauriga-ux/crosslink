@@ -170,6 +170,7 @@ func (m *Manager) ConnectOpenVPN(profile openvpnprofile.Profile, username, passw
 	if err := m.startCoreLocked(); err != nil {
 		m.openVPN = previous
 		m.syncOpenVPNClaimsLocked()
+		m.refreshOrganizationSuffixesLocked()
 		if wasRunning {
 			if recoveryErr := m.startCoreLocked(); recoveryErr != nil {
 				return fmt.Errorf("rebuild unified core with OpenVPN: %v; restore pre-change unified core: %w", err, recoveryErr)
@@ -204,6 +205,7 @@ func (m *Manager) DisconnectOpenVPN() error {
 	if err := m.startCoreLocked(); err != nil {
 		m.openVPN = previous
 		m.syncOpenVPNClaimsLocked()
+		m.refreshOrganizationSuffixesLocked()
 		if recoveryErr := m.startCoreLocked(); recoveryErr != nil {
 			return fmt.Errorf("rebuild unified core without OpenVPN: %v; restore previous unified core with OpenVPN still active: %w", err, recoveryErr)
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
+	"github.com/limauriga-ux/crosslink/internal/daemonipc"
 	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -38,30 +39,31 @@ type ProxyItem struct {
 }
 
 type PublicProxyStatus struct {
-	CoreRunning          bool     `json:"core_running"`
-	CoreStartError       string   `json:"core_start_error,omitempty"`
-	TUNEnabled           bool     `json:"tun_enabled"`
-	ProxyAvailable       bool     `json:"proxy_available"`
-	SystemProxyEnabled   bool     `json:"system_proxy_enabled"`
-	PublicProxySwitch    bool     `json:"public_proxy_switch"`
-	MixedAddr            string   `json:"mixed_addr,omitempty"`
-	DefaultOutbound      string   `json:"default_outbound,omitempty"`
-	SelectedOutbound     string   `json:"selected_outbound,omitempty"`
-	SelectedType         string   `json:"selected_type,omitempty"`
-	SelectedHealthKnown  bool     `json:"selected_health_known"`
-	SelectedHealthy      bool     `json:"selected_healthy"`
-	SelectedError        string   `json:"selected_error,omitempty"`
-	DNSEgressOutbounds   []string `json:"dns_egress_outbounds,omitempty"`
-	Chain                []string `json:"chain,omitempty"`
-	SystemTUNInterface   string   `json:"system_tun_interface,omitempty"`
-	ExternalTUNs         []string `json:"external_tuns,omitempty"`
-	CompatibleTUNs       []string `json:"compatible_tuns,omitempty"`
-	PublicRouteConflicts []string `json:"public_route_conflicts,omitempty"`
-	DNSMode              string   `json:"dns_mode,omitempty"`
-	DNSServers           []string `json:"dns_servers,omitempty"`
-	DNSProtected         bool     `json:"dns_protected"`
-	DomesticDirect       bool     `json:"domestic_direct"`
-	DomesticRuleSets     []string `json:"domestic_rule_sets,omitempty"`
+	CoreRunning          bool                         `json:"core_running"`
+	CoreStartError       string                       `json:"core_start_error,omitempty"`
+	TUNEnabled           bool                         `json:"tun_enabled"`
+	ProxyAvailable       bool                         `json:"proxy_available"`
+	SystemProxyEnabled   bool                         `json:"system_proxy_enabled"`
+	PublicProxySwitch    bool                         `json:"public_proxy_switch"`
+	MixedAddr            string                       `json:"mixed_addr,omitempty"`
+	DefaultOutbound      string                       `json:"default_outbound,omitempty"`
+	SelectedOutbound     string                       `json:"selected_outbound,omitempty"`
+	SelectedType         string                       `json:"selected_type,omitempty"`
+	SelectedHealthKnown  bool                         `json:"selected_health_known"`
+	SelectedHealthy      bool                         `json:"selected_healthy"`
+	SelectedError        string                       `json:"selected_error,omitempty"`
+	DNSEgressOutbounds   []string                     `json:"dns_egress_outbounds,omitempty"`
+	Chain                []string                     `json:"chain,omitempty"`
+	SystemTUNInterface   string                       `json:"system_tun_interface,omitempty"`
+	ExternalTUNs         []string                     `json:"external_tuns,omitempty"`
+	CompatibleTUNs       []string                     `json:"compatible_tuns,omitempty"`
+	PublicRouteConflicts []string                     `json:"public_route_conflicts,omitempty"`
+	DNSMode              string                       `json:"dns_mode,omitempty"`
+	DNSServers           []string                     `json:"dns_servers,omitempty"`
+	DNSProtected         bool                         `json:"dns_protected"`
+	DomesticDirect       bool                         `json:"domestic_direct"`
+	DomesticRuleSets     []string                     `json:"domestic_rule_sets,omitempty"`
+	DomesticUpdates      []daemonipc.RuleUpdateStatus `json:"domestic_updates,omitempty"`
 }
 
 func (m *Manager) PublicProxyStatus() PublicProxyStatus {
@@ -87,6 +89,7 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 	}
 	if m.cfg.Core.DomesticDirect {
 		status.DomesticRuleSets = []string{domesticDomainRuleSetTag, domesticIPRuleSetTag}
+		status.DomesticUpdates = m.domesticUpdates.snapshot()
 	}
 	if m.instance == nil {
 		return status
@@ -101,11 +104,11 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 		seen[current.Tag()] = true
 		status.Chain = append(status.Chain, current.Tag())
 		group, isGroup := current.(adapter.OutboundGroup)
-		if !isGroup || group.Now() == "" {
+		if !isGroup {
 			break
 		}
-		next, found := m.instance.Outbound().Outbound(group.Now())
-		if !found {
+		next := group.Selected("tcp")
+		if next == nil {
 			break
 		}
 		current = next
@@ -217,6 +220,13 @@ func probeEgressInfo(ctx context.Context, label string, dial func(context.Contex
 	return result, nil
 }
 
+func selectedTCPTag(group adapter.OutboundGroup) string {
+	if selected := group.Selected("tcp"); selected != nil {
+		return selected.Tag()
+	}
+	return ""
+}
+
 type selectableGroup interface {
 	adapter.OutboundGroup
 	SelectOutbound(tag string) bool
@@ -267,7 +277,7 @@ func (m *Manager) ProxyGroups() ([]ProxyGroup, error) {
 		if !isGroup {
 			continue
 		}
-		selected := group.Now()
+		selected := selectedTCPTag(group)
 		itemTags := group.All()
 		items := make([]ProxyItem, 0, len(itemTags))
 		for _, tag := range itemTags {
@@ -330,7 +340,7 @@ func (m *Manager) SelectProxy(groupTag, outboundTag string) error {
 	if !selectable {
 		return fmt.Errorf("proxy group %q is not selectable", groupTag)
 	}
-	previous := selector.Now()
+	previous := selectedTCPTag(selector)
 	if !selector.SelectOutbound(outboundTag) {
 		return fmt.Errorf("outbound %q is not in group %q", outboundTag, groupTag)
 	}

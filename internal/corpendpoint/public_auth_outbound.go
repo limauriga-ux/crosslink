@@ -36,6 +36,7 @@ type PublicAuthOutbound struct {
 }
 
 var _ adapter.OutboundWithPreferredRoutes = (*PublicAuthOutbound)(nil)
+var _ adapter.Lifecycle = (*PublicAuthOutbound)(nil)
 
 func RegisterPublicAuthOutbound(registry *outboundadapter.Registry, runtime *Runtime) {
 	outboundadapter.Register[PublicAuthOutboundOptions](registry, PublicAuthOutboundType, func(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options PublicAuthOutboundOptions) (adapter.Outbound, error) {
@@ -51,7 +52,10 @@ func RegisterPublicAuthOutbound(registry *outboundadapter.Registry, runtime *Run
 	})
 }
 
-func (o *PublicAuthOutbound) Start() error {
+func (o *PublicAuthOutbound) Start(stage adapter.StartStage, _ *adapter.Scope) error {
+	if stage != adapter.StartStateStart {
+		return nil
+	}
 	if o.manager == nil {
 		return errors.New("public authentication outbound manager is unavailable")
 	}
@@ -62,8 +66,6 @@ func (o *PublicAuthOutbound) Start() error {
 	o.detour = detour
 	return nil
 }
-
-func (o *PublicAuthOutbound) Close() error { return nil }
 
 func (o *PublicAuthOutbound) Network() []string {
 	if o.detour != nil {

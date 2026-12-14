@@ -108,11 +108,12 @@ type Manager struct {
 	cancelCore          context.CancelFunc
 	coreContext         context.Context
 	coreRunning         atomic.Bool
-	coreStartError      string   // guarded by lifecycleMu
-	publicEgressChecked bool     // guarded by lifecycleMu
-	publicEgressError   string   // guarded by lifecycleMu
-	publicHealthEpoch   uint64   // guarded by lifecycleMu
-	dnsEgressOutbounds  []string // guarded by lifecycleMu
+	domesticUpdates     *domesticUpdates // guarded by lifecycleMu
+	coreStartError      string           // guarded by lifecycleMu
+	publicEgressChecked bool             // guarded by lifecycleMu
+	publicEgressError   string           // guarded by lifecycleMu
+	publicHealthEpoch   uint64           // guarded by lifecycleMu
+	dnsEgressOutbounds  []string         // guarded by lifecycleMu
 	// openVPN is guarded by lifecycleMu. Credentials exist only in daemon
 	// memory and are never exposed by status or serialized to disk.
 	openVPN *openVPNRuntimeConfig
@@ -172,9 +173,9 @@ func New(cfg *appconfig.Config) *Manager {
 // resolver files after an asynchronous classification pass changes the set of
 // claimed corporate suffixes. The daemon sets it once at construction.
 func (m *Manager) SetCorporateDNSScopeObserver(observer func()) {
-	m.mu.Lock()
+	m.lifecycleMu.Lock()
 	m.onCorporateDNSScopeChanged = observer
-	m.mu.Unlock()
+	m.lifecycleMu.Unlock()
 }
 
 // AutoAcceptedDomains returns the server-pushed suffixes claimed for the live
@@ -194,11 +195,8 @@ func (m *Manager) AutoAcceptVerdicts() (accepted, rejected []corpendpoint.Domain
 	return m.runtime.AutoAcceptVerdicts()
 }
 
-// classifyPushedDomains runs one auto-accept pass off the caller's goroutine.
-// It reads the route fields the lifecycle lock protects, then classifies in the
-// background so a dead corporate resolver can never delay a connect.
-func (m *Manager) classifyPushedDomains() {
-	m.lifecycleMu.Lock()
+// Snapshot the route policy under lifecycleMu and run only DNS probes off-lock.
+func (m *Manager) classifyPushedDomainsLocked() {
 	domains := append([]string(nil), m.lastDomains...)
 	organization := append([]string(nil), m.organizationSuffixes...)
 	resolve := m.resolvePushedDomain
@@ -217,7 +215,6 @@ func (m *Manager) classifyPushedDomains() {
 		previous := m.runtime.PublicAnswerEvidence()
 		go m.publishClassifiedDomains(ctx, cancel, generation, domains, scope, organization, resolve, previous, observer)
 	}
-	m.lifecycleMu.Unlock()
 }
 
 // publishClassifiedDomains runs the probes and publishes the outcome. Status is
@@ -236,13 +233,14 @@ func (m *Manager) publishClassifiedDomains(
 ) {
 	defer cancel()
 	result := corpendpoint.ClassifyPushedDomainsWithEvidence(ctx, domains, scope, organization, resolve, previous)
-	changed := m.runtime.PublishAutoAccepted(generation, result)
+	m.lifecycleMu.Lock()
 	if ctx.Err() != nil || m.runtime.TunnelGeneration() != generation {
+		m.lifecycleMu.Unlock()
 		// A newer pass owns the diagnostics now; publishing this one's status
 		// would describe a tunnel that is already gone.
 		return
 	}
-	if changed {
+	if m.runtime.PublishAutoAccepted(generation, result) {
 		log.Printf("[core] auto-accepted corporate domains: %s", strings.Join(m.runtime.AutoAcceptedDomains(), ","))
 	}
 	if swallowed := m.runtime.SwallowedDomains(); len(swallowed) > 0 {
@@ -259,6 +257,7 @@ func (m *Manager) publishClassifiedDomains(
 	m.status.CorporateDomainCount = policyStats.EffectiveDomains
 	m.mu.Unlock()
 	m.refreshSwallowedDomainsLocked()
+	m.lifecycleMu.Unlock()
 	// The observer rewrites the resolver files; it must run outside
 	// lifecycleMu because it takes the lifecycle lock itself.
 	if observer != nil {
@@ -308,7 +307,7 @@ func (m *Manager) refreshOrganizationSuffixesLocked() {
 	m.organizationSuffixes = next
 	m.runtime.ReleaseAutoAccepted()
 	if len(m.lastDomains) > 0 && m.runtime.TunnelGeneration() > 0 {
-		m.classifyPushedDomains()
+		m.classifyPushedDomainsLocked()
 	}
 }
 
@@ -370,7 +369,7 @@ func (m *Manager) Connect(nodeName string, cc ConnectConfig) error {
 	}
 	m.runtime.Adopt(device, m.lastRoutes, m.lastDomains, m.lastDNS, false)
 	policyStats := m.runtime.PolicyStats()
-	go m.classifyPushedDomains()
+	m.classifyPushedDomainsLocked()
 	m.restartProbeLocked()
 
 	protocol := "UDP"
@@ -480,6 +479,9 @@ func (m *Manager) startCoreLocked() (startErr error) {
 	m.publicHealthEpoch++
 	m.refreshSelectedPublicHealthLocked()
 	m.startSelectedPublicHealthLoopLocked()
+	if m.cfg.Core.DomesticDirect {
+		m.domesticUpdates = startDomesticUpdates(ctx, compileConfig, compiled.defaultRoute, compiled.dnsEgressOutbounds)
+	}
 	log.Printf("[core] sing-box started: final=%s outbounds=%v tun=%v mixed=%s", compiled.defaultRoute, compiled.outboundTags, m.cfg.Core.TUNEnabled, m.mixedAddr())
 	return nil
 }
@@ -603,6 +605,10 @@ func (m *Manager) startSelectedPublicHealthLoopLocked() {
 }
 
 func (m *Manager) stopCoreLocked() error {
+	if m.domesticUpdates != nil {
+		m.domesticUpdates.close()
+		m.domesticUpdates = nil
+	}
 	instance := m.instance
 	cancel := m.cancelCore
 	m.instance = nil
@@ -766,9 +772,7 @@ func (m *Manager) refreshSwallowedDomainsLocked() {
 // resolver files after a disconnect released claimed suffixes. The callback
 // takes the lifecycle lock itself, so it runs on its own goroutine.
 func (m *Manager) notifyCorporateDNSScopeChangedLocked() {
-	m.mu.Lock()
 	observer := m.onCorporateDNSScopeChanged
-	m.mu.Unlock()
 	if observer != nil {
 		go observer()
 	}
@@ -780,7 +784,7 @@ func (m *Manager) SetFollowSplitRoutes(_ bool) {
 	m.lastFollow = true
 	m.lastValid = true
 	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
-	go m.classifyPushedDomains()
+	m.classifyPushedDomainsLocked()
 	policyStats := m.runtime.PolicyStats()
 	m.mu.Lock()
 	m.status.RouteModeKnown = true
@@ -800,7 +804,7 @@ func (m *Manager) UpdateSplitRoutes(routes, domains []string) {
 	m.lastRoutes = append([]string(nil), routes...)
 	m.lastDomains = append([]string(nil), domains...)
 	m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
-	go m.classifyPushedDomains()
+	m.classifyPushedDomainsLocked()
 	policyStats := m.runtime.PolicyStats()
 	m.mu.Lock()
 	m.status.CorporateRouteCount = policyStats.EffectiveRoutes

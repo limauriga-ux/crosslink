@@ -18,12 +18,11 @@ type fakeDNSTransport struct {
 	calls    int
 }
 
-func (f *fakeDNSTransport) Type() string                   { return "fake" }
-func (f *fakeDNSTransport) Tag() string                    { return f.tag }
-func (f *fakeDNSTransport) Dependencies() []string         { return nil }
-func (f *fakeDNSTransport) Start(adapter.StartStage) error { return nil }
-func (f *fakeDNSTransport) Close() error                   { return nil }
-func (f *fakeDNSTransport) Reset()                         {}
+func (f *fakeDNSTransport) Type() string                                   { return "fake" }
+func (f *fakeDNSTransport) Tag() string                                    { return f.tag }
+func (f *fakeDNSTransport) Dependencies() []string                         { return nil }
+func (f *fakeDNSTransport) Start(adapter.StartStage, *adapter.Scope) error { return nil }
+func (f *fakeDNSTransport) Reset()                                         {}
 func (f *fakeDNSTransport) Exchange(ctx context.Context, _ *mdns.Msg) (*mdns.Msg, error) {
 	f.calls++
 	if f.wait {

@@ -7,6 +7,10 @@ import { loadOpenVPNLogin, openOpenVPNWebAuth, openVPNWebAuthURL } from '../open
 import { useAppStore } from '../stores/app'
 import type { IPInfoResult, ProxyGroupResult, VPNNode } from '../types'
 
+import OverviewGrid from './OverviewGrid.vue'
+import type { CardID } from '../overviewLayout'
+
+const editingLayout = ref(false)
 const emit = defineEmits<{ 'select-node': [node: VPNNode]; 'open-openvpn': [] }>()
 const store = useAppStore()
 const message = useMessage()
@@ -692,6 +696,12 @@ const diagRows = computed(() => {
   ]
 })
 
+const hiddenTiles = computed<CardID[]>(() => {
+  const hidden: CardID[] = []
+  if (!store.isAuthenticated) hidden.push('nodes', 'boundary')
+  if (!store.vpnServing || !diagRows.value.length) hidden.push('diagnostics')
+  return hidden
+})
 </script>
 
 <template>
@@ -703,6 +713,7 @@ const diagRows = computed(() => {
           {{ statusLine }}
         </p>
       </div>
+      <n-button size="small" :aria-pressed="editingLayout" @click="editingLayout=!editingLayout">{{ editingLayout ? '完成布局' : '编辑布局' }}</n-button>
     </div>
 
     <!-- 重连提示（inFlight = reconnecting || 退避在推进；connected 优先，容忍 reconnecting 残留） -->
@@ -721,6 +732,8 @@ const diagRows = computed(() => {
         </n-button>
       </div>
     </n-alert>
+    <OverviewGrid :editing="editingLayout" :hidden="hiddenTiles">
+    <template #switches>
     <div class="card switch-card">
       <div class="home-card-title"><SlidersHorizontal :size="15" /> 独立开关</div>
       <div class="switch-grid">
@@ -749,7 +762,8 @@ const diagRows = computed(() => {
       </div>
     </div>
 
-    <div class="overview-grid">
+    </template>
+    <template #connection>
       <div class="card home-card">
         <div class="home-card-title"><Zap :size="15" /> 企业连接</div>
         <div class="conn-body">
@@ -776,7 +790,8 @@ const diagRows = computed(() => {
         </div>
       </div>
 
-      <!-- 服务器列表（内联节点选择，替代原弹窗；半宽卡片，内部滚动） -->
+    </template>
+    <template #nodes>
       <div v-if="store.isAuthenticated" class="card home-card nodes-card">
         <div class="home-card-title nodes-card-head">
           <span class="nodes-title"><Server :size="15" /> 企业节点</span>
@@ -824,18 +839,17 @@ const diagRows = computed(() => {
         </n-spin>
       </div>
 
-      <!-- 企业链路固定为企业域/私有网段分流，公网永不进入企业端点。 -->
-
-      <!-- 公网代理状态独立于企业连接。 -->
-      <div class="card home-card proxy-card span-2">
+    </template>
+    <template #proxy>
+      <div class="card home-card proxy-card">
         <div class="home-card-title public-title">
           <span><Globe2 :size="15" /> 公网代理</span>
           <n-tag size="small" :type="publicProxyStatus.type">{{ publicProxyStatus.label }}</n-tag>
         </div>
-        <div class="public-status-detail">{{ publicProxyStatus.detail }}</div>
-        <div v-if="publicRouteSummary" class="public-route">
-          {{ publicGroupsRuntime ? '实时路由' : '配置预览' }}：{{ publicRouteSummary }}
-        </div>
+        <details v-if="publicProxyStatus.detail.length > 96" class="public-status-detail"><summary>{{ publicProxyStatus.detail.slice(0, 80) }}…（展开）</summary><div class="long-value">{{ publicProxyStatus.detail }}</div></details>
+        <div v-else class="public-status-detail">{{ publicProxyStatus.detail }}</div>
+        <details v-if="publicRouteSummary" class="route-details"><summary>{{ publicGroupsRuntime ? '实时路由' : '配置预览' }} · {{ publicGroups.length }} 组</summary><div class="public-route">{{ publicRouteSummary }}</div></details>
+        <details class="route-details"><summary>查看 TUN、DNS 和国内直连状态</summary>
         <div class="public-kvs dns-kvs">
           <div><span>CrossLink TUN</span><strong>{{ store.vpnDiagnostics?.system_tun_interface ? `${store.vpnDiagnostics.system_tun_interface} 已运行` : '未运行' }}</strong></div>
           <div><span>默认出口</span><strong>{{ store.vpnDiagnostics?.public_selected || '—' }}</strong></div>
@@ -843,6 +857,7 @@ const diagRows = computed(() => {
           <div :class="{ protected: store.vpnDiagnostics?.dns_protected }"><span>公网 DNS</span><strong>{{ store.vpnDiagnostics?.dns_protected ? '代理 DoH 已保护' : store.vpnDiagnostics?.dns_mode === 'direct-doh' ? 'DoH 直连' : '状态未知' }}</strong></div>
           <div :class="{ protected: store.vpnDiagnostics?.domestic_direct }"><span>国内流量</span><strong>{{ store.vpnDiagnostics?.domestic_direct ? '域名 + IP 规则集直连' : '跟随 Profile' }}</strong></div>
         </div>
+        </details>
         <n-alert v-if="store.vpnDiagnostics?.dns_mode && !store.vpnDiagnostics?.dns_protected" class="tun-conflict-alert" type="warning" :show-icon="false">
           公网 DNS 尚未经代理：{{ store.vpnDiagnostics.dns_servers?.join('、') || 'DoH 未就绪' }}。只有默认代理出口与 CrossLink TUN 均生效时才会标记为已保护。
         </n-alert>
@@ -865,7 +880,8 @@ const diagRows = computed(() => {
           </n-button>
         </div>
 
-        <div v-if="store.vpnMixedAddr" class="ipinfo">
+        <details v-if="store.vpnMixedAddr" class="ipinfo">
+          <summary>查看出口 IP 与链路对比</summary>
           <div class="ipinfo-head">
             <span class="ipinfo-title"><MapPin :size="13" /> 系统实际出口 · 企业域分流</span>
             <n-button size="tiny" quaternary circle :loading="ipInfoLoading" @click="refreshIPInfo">
@@ -920,10 +936,10 @@ const diagRows = computed(() => {
               <span>{{ corporateIPInfoAsn }} · {{ corporateIPInfoIsp }}</span>
             </div>
           </div>
-        </div>
+        </details>
       </div>
-
-      <!-- 流量统计 -->
+    </template>
+    <template #traffic>
       <div class="card home-card traffic-card">
         <div class="home-card-title"><BarChart3 :size="15" /> 流量统计</div>
         <template v-if="store.vpnConnected">
@@ -958,6 +974,8 @@ const diagRows = computed(() => {
         </template>
         <p v-else class="traffic-empty">连接后显示实时流量</p>
       </div>
+    </template>
+    <template #boundary>
       <div v-if="store.isAuthenticated" class="card home-card">
         <div class="home-card-title route-mode-title">
           <span><SlidersHorizontal :size="15" /> 企业路由边界</span>
@@ -982,21 +1000,22 @@ const diagRows = computed(() => {
           已拒绝企业下发的 {{ store.vpnDiagnostics?.corporate_ignored_public_routes ?? 0 }} 条公网 IP 路由和 {{ store.vpnDiagnostics?.corporate_ignored_public_domains ?? 0 }} 个未授权公网域名，避免 Google、YouTube、共享 CDN 等公网流量进入公司链路。
         </n-alert>
       </div>
-    </div>
-
-    <p v-if="store.vpnConnected" class="bg-hint">关闭窗口后代理继续在后台运行，可从菜单栏图标查看或退出</p>
-
-    <!-- 连接诊断（daemon 透传的探针/重连状态） -->
+    </template>
+    <template #diagnostics>
     <n-collapse v-if="store.vpnServing && diagRows.length" class="card diag-card">
       <n-collapse-item title="连接诊断" name="diag">
         <div class="diag-grid">
           <div v-for="row in diagRows" :key="row.label" class="diag-row">
             <span class="detail-label">{{ row.label }}</span>
-            <span class="diag-value" :class="row.cls">{{ row.value }}</span>
+            <details v-if="row.value.length > 80" class="diag-value" :class="row.cls"><summary>展开完整内容（{{ row.value.length }} 字）</summary><div class="long-value">{{ row.value }}</div></details>
+            <span v-else class="diag-value" :class="row.cls">{{ row.value }}</span>
           </div>
         </div>
       </n-collapse-item>
     </n-collapse>
+    </template>
+    </OverviewGrid>
+    <p v-if="store.vpnConnected" class="bg-hint">关闭窗口后代理继续在后台运行，可从菜单栏图标查看或退出</p>
 
     <n-alert v-if="error" type="error" :bordered="false" class="overview-alert">{{ error }}</n-alert>
   </section>
@@ -1013,14 +1032,14 @@ const diagRows = computed(() => {
   font-weight: 500;
 }
 
-/* ── Verge 式卡片网格 ── */
-.overview-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.span-2 {
-  grid-column: 1 / -1;
+.overview-page { gap: 10px; }
+summary { cursor: pointer; color: var(--ec-text-2); }
+.route-details, .long-value { margin-block: 6px; }
+.public-route, .long-value { max-height: 8rem; overflow: auto; overflow-wrap: anywhere; }
+.card { overflow-wrap: anywhere; }
+@container (max-width: 420px) {
+  .switch-grid, .public-kvs.dns-kvs, .stat-grid, .diag-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .switch-grid .switch-tile:last-child { grid-column: 1 / -1; }
 }
 
 .switch-card {
@@ -1463,12 +1482,11 @@ const diagRows = computed(() => {
 .public-route {
   margin-bottom: 10px;
   padding: 8px 10px;
-  overflow: hidden;
+  overflow: auto;
   color: var(--ec-primary);
   font-size: 12px;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
   background: color-mix(in srgb, var(--ec-primary) 8%, white);
   border-radius: 8px;
 }
@@ -1754,13 +1772,8 @@ const diagRows = computed(() => {
 }
 
 @media (max-width: 760px) {
-  .overview-grid,
   .switch-grid {
     grid-template-columns: 1fr;
-  }
-
-  .span-2 {
-    grid-column: auto;
   }
 
   .stat-grid {

@@ -257,6 +257,7 @@ export interface VPNStatusResult {
   dns_protected?: boolean
   domestic_direct?: boolean
   domestic_rule_sets?: string[]
+  domestic_updates?: { name: string; last_success?: number; error?: string }[]
   probe_cycles?: number
   probe_failures?: number
   probe_consecutive?: number

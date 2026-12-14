@@ -1,5 +1,13 @@
 package daemonipc
 
+// RuleUpdateStatus describes the last verified upstream copy of one CN data file.
+// An absent success time means the embedded rules are still in use.
+type RuleUpdateStatus struct {
+	Name        string `json:"name"`
+	LastSuccess int64  `json:"last_success,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
 // Cmd is a command sent from GUI to daemon over the Unix socket.
 type Cmd struct {
 	Action      string `json:"action"`
@@ -89,30 +97,31 @@ type VPNStatusDTO struct {
 	CorporateIgnoredPublicDomains int    `json:"corporate_ignored_public_domains,omitempty"`
 	// CorporateSwallowedPublicDomains lists claimed domains which resolve to
 	// public addresses; each needs a DIRECT rule.
-	CorporateSwallowedPublicDomains []string `json:"corporate_swallowed_public_domains,omitempty"`
-	CoreRunning                     bool     `json:"core_running,omitempty"`
-	CoreStartError                  string   `json:"core_start_error,omitempty"`
-	TUNEnabled                      bool     `json:"tun_enabled,omitempty"`
-	ProxyAvailable                  bool     `json:"proxy_available,omitempty"`
-	PublicProxyEnabled              bool     `json:"public_proxy_enabled,omitempty"`
-	PublicProxySwitch               bool     `json:"public_proxy_switch"`
-	PublicDefault                   string   `json:"public_default,omitempty"`
-	PublicSelected                  string   `json:"public_selected,omitempty"`
-	PublicSelectedType              string   `json:"public_selected_type,omitempty"`
-	PublicSelectedHealthKnown       bool     `json:"public_selected_health_known,omitempty"`
-	PublicSelectedHealthy           bool     `json:"public_selected_healthy,omitempty"`
-	PublicSelectedError             string   `json:"public_selected_error,omitempty"`
-	DNSEgressOutbounds              []string `json:"dns_egress_outbounds,omitempty"`
-	PublicChain                     []string `json:"public_chain,omitempty"`
-	SystemTUNInterface              string   `json:"system_tun_interface,omitempty"`
-	ExternalTUNs                    []string `json:"external_tuns,omitempty"`
-	CompatibleTUNs                  []string `json:"compatible_tuns,omitempty"`
-	PublicRouteConflicts            []string `json:"public_route_conflicts,omitempty"`
-	DNSMode                         string   `json:"dns_mode,omitempty"`
-	DNSServers                      []string `json:"dns_servers,omitempty"`
-	DNSProtected                    bool     `json:"dns_protected"`
-	DomesticDirect                  bool     `json:"domestic_direct"`
-	DomesticRuleSets                []string `json:"domestic_rule_sets,omitempty"`
+	CorporateSwallowedPublicDomains []string           `json:"corporate_swallowed_public_domains,omitempty"`
+	CoreRunning                     bool               `json:"core_running,omitempty"`
+	CoreStartError                  string             `json:"core_start_error,omitempty"`
+	TUNEnabled                      bool               `json:"tun_enabled,omitempty"`
+	ProxyAvailable                  bool               `json:"proxy_available,omitempty"`
+	PublicProxyEnabled              bool               `json:"public_proxy_enabled,omitempty"`
+	PublicProxySwitch               bool               `json:"public_proxy_switch"`
+	PublicDefault                   string             `json:"public_default,omitempty"`
+	PublicSelected                  string             `json:"public_selected,omitempty"`
+	PublicSelectedType              string             `json:"public_selected_type,omitempty"`
+	PublicSelectedHealthKnown       bool               `json:"public_selected_health_known,omitempty"`
+	PublicSelectedHealthy           bool               `json:"public_selected_healthy,omitempty"`
+	PublicSelectedError             string             `json:"public_selected_error,omitempty"`
+	DNSEgressOutbounds              []string           `json:"dns_egress_outbounds,omitempty"`
+	PublicChain                     []string           `json:"public_chain,omitempty"`
+	SystemTUNInterface              string             `json:"system_tun_interface,omitempty"`
+	ExternalTUNs                    []string           `json:"external_tuns,omitempty"`
+	CompatibleTUNs                  []string           `json:"compatible_tuns,omitempty"`
+	PublicRouteConflicts            []string           `json:"public_route_conflicts,omitempty"`
+	DNSMode                         string             `json:"dns_mode,omitempty"`
+	DNSServers                      []string           `json:"dns_servers,omitempty"`
+	DNSProtected                    bool               `json:"dns_protected"`
+	DomesticDirect                  bool               `json:"domestic_direct"`
+	DomesticRuleSets                []string           `json:"domestic_rule_sets,omitempty"`
+	DomesticUpdates                 []RuleUpdateStatus `json:"domestic_updates,omitempty"`
 
 	// Diagnostics. Added because every field investigation so far has stalled
 	// on questions the daemon already knew the answer to but only wrote to a

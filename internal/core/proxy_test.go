@@ -197,7 +197,7 @@ func TestSelectedProxyFailureKeepsCoreAndSelectionCanRecoverHealth(t *testing.T)
 	}
 	var selectedProbes []string
 	runSelectedProxyProbe = func(_ context.Context, outbounds adapter.OutboundManager, _ adapter.DNSTransportManager, _ adapter.DNSRouter) error {
-		selected := outbounds.Default().(adapter.OutboundGroup).Now()
+		selected := selectedTCPTag(outbounds.Default().(adapter.OutboundGroup))
 		selectedProbes = append(selectedProbes, selected)
 		if selected != "edge-c" {
 			return errors.New("unreachable " + selected)

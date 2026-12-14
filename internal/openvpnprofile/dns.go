@@ -76,9 +76,8 @@ func (t *StaticDNSTransport) Type() string           { return StaticDNSType }
 func (t *StaticDNSTransport) Tag() string            { return t.tag }
 func (t *StaticDNSTransport) Dependencies() []string { return nil }
 func (t *StaticDNSTransport) Reset()                 {}
-func (t *StaticDNSTransport) Close() error           { return nil }
 
-func (t *StaticDNSTransport) Start(stage adapter.StartStage) error {
+func (t *StaticDNSTransport) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 	if stage != adapter.StartStateInitialize {
 		return nil
 	}

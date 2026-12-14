@@ -8,7 +8,7 @@ CrossLink 是 macOS Apple Silicon 上的统一网络客户端。它只用一个 
 
 国内域名和中国 IP 默认直连。没有命中企业规则、OpenVPN 规则或显式代理规则的海外流量，才走公网代理。
 
-最新版本：[v0.4.1](https://github.com/limauriga-ux/crosslink/releases/tag/v0.4.1)
+最新版本和安装包：[GitHub Releases](https://github.com/limauriga-ux/crosslink/releases/latest)
 
 | 项目 | 要求 |
 |---|---|
@@ -16,11 +16,7 @@ CrossLink 是 macOS Apple Silicon 上的统一网络客户端。它只用一个 
 | 架构 | Apple Silicon arm64 |
 | 签名 | ad-hoc，未公证 |
 
-安装包 SHA-256：
-
-```text
-c89c6bdb95bbf08847bba91be1dd4f99f5876c5b68cf22cb4deed9ea0ce7e0d3  CrossLink-v0.4.1-darwin-arm64.dmg
-```
+安装包 SHA-256 见对应 Release 的附件摘要；可用 `shasum -a 256` 核对下载文件。
 
 CrossLink 只适用于组织明确允许使用第三方客户端的 CorpLink 环境。它不实现、也不绕过官方客户端的终端合规、设备姿态、EDR 或动态准入。
 
@@ -48,11 +44,15 @@ sing-box 系统 TUN
 
 OpenVPN 需要账号或浏览器认证时，开关会打开认证页，不会用空凭据假装已连接。
 
+在概览页点「编辑布局」，可拖动模块名，也可用前移、后移按钮排序；各模块可单独选半宽 / 全宽、紧凑 / 加高。「恢复默认布局」只重置这台设备的布局，不改连接或规则。路由组、出口详情默认收起，展开后可查看完整内容。
+
 企业流量失败时保持失败，不会悄悄改走公网代理或直连。公网节点故障只影响走该节点的流量，不会拆掉国内直连、CorpLink 或 OpenVPN。
 
 ## 路由顺序
 
-显式规则始终优先于内置国内库：
+开启国内直连后，域名库和 IP 库首次使用随包数据，后台从 SagerNet 官方源检查更新，成功后每 24 小时检查一次。失败保留原库，一小时后重试；更新不需要重启 VPN。设置页「国内规则集」分别显示两个文件的上次成功检查时间和最近错误。关闭国内直连也会停止更新。macOS 系统服务的缓存位于 `/private/var/db/io.github.limauriga.crosslink/rulesets`。
+
+显式规则始终优先于国内库：
 
 ```text
 系统保护
@@ -128,7 +128,7 @@ OpenVPN 只能接管 Profile 里显式声明的私有路由和企业域名。`0.
 
 ## 从源码构建
 
-需要 macOS 12+、Go 1.25.5+、Node.js 20+ 和 Wails v3。
+需要 macOS 12+、Go 1.26+、Node.js 20+ 和 Wails v3。
 
 ```bash
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-alpha.98
@@ -141,7 +141,7 @@ go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-alpha.98
 with_gvisor,with_quic,with_wireguard,with_openvpn,with_utls,badlinkname,tfogo_checklinkname0
 ```
 
-当前固定 `sing-box v1.14.0`。`sing`、`sing-tun`、`sing-quic` 仍是预发布依赖，因此无预发布后缀的版本号默认不能构建。v0.3.1 由发布者通过 `ALLOW_PRERELEASE_NETWORK_DEPS=1` 显式放行。
+当前固定 `sing-box v1.14.9`。上游锁定的部分网络依赖为 Go 伪版本，因此稳定版构建需发布者显式设置 `ALLOW_PRERELEASE_NETWORK_DEPS=1`。
 
 ## 许可
 

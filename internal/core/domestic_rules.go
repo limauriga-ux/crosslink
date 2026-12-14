@@ -10,8 +10,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/managedfs"
 )
 
 const (
@@ -33,8 +36,26 @@ var domesticRuleSetFiles = []bundledRuleSet{
 	{source: "rulesets/geoip-cn.srs", name: "geoip-cn.srs", tag: domesticIPRuleSetTag},
 }
 
-func ensureDomesticRuleSets(cfg *appconfig.Config) ([]any, error) {
-	allowedRoot, dir, err := cfg.DomesticRuleSetPaths()
+// The privileged core watches paths by name. A private child directory of a
+// user-writable home would still be replaceable by its parent owner.
+func domesticPaths(cfg *appconfig.Config) (string, string, error) {
+	root, dir, err := cfg.DomesticRuleSetPaths()
+	if err == nil && cfg.DaemonSafe() && os.Geteuid() == 0 {
+		switch runtime.GOOS {
+		case "darwin":
+			root = "/private/var/db/io.github.limauriga.crosslink"
+		case "linux":
+			root = "/var/lib/io.github.limauriga.crosslink"
+		default:
+			return root, dir, nil
+		}
+		dir = filepath.Join(root, "rulesets")
+	}
+	return root, dir, err
+}
+
+func openDomesticDirectory(cfg *appconfig.Config) (*os.Root, error) {
+	allowedRoot, dir, err := domesticPaths(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +87,8 @@ func ensureDomesticRuleSets(cfg *appconfig.Config) ([]any, error) {
 		return nil, fmt.Errorf("open CrossLink data directory: %w", err)
 	}
 	defer root.Close()
-	if err := secureRootDirectory(root); err != nil {
+	privileged := cfg.DaemonSafe() && os.Geteuid() == 0
+	if err := secureRootDirectory(root, privileged); err != nil {
 		return nil, fmt.Errorf("secure CrossLink data directory: %w", err)
 	}
 	relativeDir, err := filepath.Rel(allowedRoot, dir)
@@ -80,31 +102,65 @@ func ensureDomesticRuleSets(cfg *appconfig.Config) ([]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open domestic rule-set directory: %w", err)
 	}
-	defer ruleSetRoot.Close()
-	if err := secureRootDirectory(ruleSetRoot); err != nil {
+	if err := secureRootDirectory(ruleSetRoot, privileged); err != nil {
+		ruleSetRoot.Close()
 		return nil, fmt.Errorf("secure domestic rule-set directory: %w", err)
 	}
+	return ruleSetRoot, nil
+}
 
+// Config validation can materialize the files while the running generation is
+// promoting an update. Never let it replay an older receipt after promotion.
+var domesticFilesMu sync.Mutex
+
+func ensureDomesticRuleSets(cfg *appconfig.Config) ([]any, error) {
+	ruleSetRoot, err := openDomesticDirectory(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer ruleSetRoot.Close()
+	domesticFilesMu.Lock()
+	defer domesticFilesMu.Unlock()
 	ruleSets := make([]any, 0, len(domesticRuleSetFiles))
 	for _, item := range domesticRuleSetFiles {
-		content, err := fs.ReadFile(bundledDomesticRuleSets, item.source)
-		if err != nil {
-			return nil, fmt.Errorf("read bundled %s: %w", item.name, err)
+		receipt, ok := verifiedRuleReceipt(ruleSetRoot, item)
+		content := receipt.Data
+		if !ok {
+			content, err = fs.ReadFile(bundledDomesticRuleSets, item.source)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := writeRuleSetIfChanged(ruleSetRoot, item.name, content); err != nil {
-			return nil, fmt.Errorf("install bundled %s: %w", item.name, err)
+			return nil, fmt.Errorf("install %s: %w", item.name, err)
 		}
 		ruleSets = append(ruleSets, map[string]any{
 			"type":   "local",
 			"tag":    item.tag,
 			"format": "binary",
-			"path":   filepath.Join(dir, item.name),
+			"path":   filepath.Join(ruleSetRoot.Name(), item.name),
 		})
 	}
 	return ruleSets, nil
 }
 
-func secureRootDirectory(root *os.Root) error {
+func secureRootDirectory(root *os.Root, privileged bool) error {
+	if privileged {
+		// Both directories below the fixed system parent must already be owned
+		// by root, even on a machine where that path predates this release.
+		trusted, err := managedfs.Open(root.Name(), false)
+		if err != nil {
+			return err
+		}
+		owner, err := trusted.Owner()
+		trusted.Close()
+		if err != nil {
+			return err
+		}
+		if owner.UID != 0 {
+			return errors.New("privileged rule cache is not owned by root")
+		}
+	}
 	directory, err := root.Open(".")
 	if err != nil {
 		return err

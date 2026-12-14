@@ -133,6 +133,20 @@ async function doLogout() {
       </div>
     </div>
 
+    <section class="panel" aria-label="国内规则集">
+      <h3>国内规则集</h3>
+      <p v-if="!store.vpnDiagnostics?.core_running" class="muted">服务未运行或状态不可用。</p>
+      <p v-else-if="!store.vpnDiagnostics.domestic_direct" class="muted">国内直连已关闭，不检查更新。</p>
+      <template v-else>
+        <p class="muted">每天从 SagerNet 检查域名和 IP 库，失败时保留可用规则。首次离线使用内置库。</p>
+        <div v-for="r in store.vpnDiagnostics.domestic_updates" :key="r.name" class="rule-update">
+          <strong>{{ r.name }}</strong> · {{ r.last_success ? `上次成功检查：${new Date(r.last_success * 1000).toLocaleString()}` : '内置规则 · 尚未成功更新' }}
+          <div v-if="r.error" class="err">最近更新失败：{{ r.error }}</div>
+        </div>
+        <p v-if="!store.vpnDiagnostics.domestic_updates?.length" class="muted">当前服务未报告更新时间。</p>
+      </template>
+    </section>
+
     <!-- Recovery tools and informational paths: rarely needed, folded away so
          the destructive reset button is never clicked by accident. -->
     <n-collapse class="advanced-collapse">
@@ -182,7 +196,7 @@ async function doLogout() {
               <n-form-item label="Profile 文件"><n-input v-model:value="store.config.core.profile" /></n-form-item>
               <n-form-item label="规则编排文件"><n-input v-model:value="store.config.core.rules" /></n-form-item>
               <n-form-item label="国内域名 / IP 规则集直连"><n-switch v-model:value="store.config.core.domestic_direct" /></n-form-item>
-              <n-form-item label="规则集缓存目录"><n-input v-model:value="store.config.core.rule_set_dir" placeholder="必须位于 config.json 所在目录的子目录" /></n-form-item>
+              <n-form-item label="非特权运行时的规则集目录"><n-input v-model:value="store.config.core.rule_set_dir" placeholder="必须位于 config.json 所在目录的子目录" /><template #feedback>系统服务使用独立的受保护目录。</template></n-form-item>
               <n-form-item label="核心日志等级"><n-select v-model:value="store.config.core.log_level" :options="['debug', 'info', 'warn', 'error'].map((v) => ({ label: v, value: v }))" /></n-form-item>
               <n-form-item label="公网 DNS（经所选代理的 DoH）">
                 <div class="list-editor">
@@ -222,6 +236,7 @@ async function doLogout() {
 </template>
 
 <style scoped>
+.rule-update { margin-block: 6px; overflow-wrap: anywhere; }
 .logout-section {
   margin-top: 24px;
   padding-top: 16px;

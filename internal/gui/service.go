@@ -1230,6 +1230,7 @@ func (s *Service) GetVPNStatus() VPNStatusResult {
 		DNSProtected:              st.DNSProtected,
 		DomesticDirect:            st.DomesticDirect,
 		DomesticRuleSets:          st.DomesticRuleSets,
+		DomesticUpdates:           st.DomesticUpdates,
 
 		ProbeCycles:              st.ProbeCycles,
 		ProbeFailures:            st.ProbeFailures,

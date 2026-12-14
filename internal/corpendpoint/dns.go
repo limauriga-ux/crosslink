@@ -64,7 +64,7 @@ func (t *DNSTransport) Environment() []string {
 	}
 	return t.runtime.DNSEnvironment()
 }
-func (t *DNSTransport) Start(stage adapter.StartStage) error {
+func (t *DNSTransport) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 	if stage != adapter.StartStateStart {
 		return nil
 	}
@@ -92,7 +92,6 @@ func (t *DNSTransport) Reset() {
 		transport.Reset()
 	}
 }
-func (t *DNSTransport) Close() error { return nil }
 
 func (t *DNSTransport) PreferredDomain(domain string) bool {
 	return t.runtime.MatchPublicAuthDomain(domain) || t.runtime.MatchCorporateDomain(domain)

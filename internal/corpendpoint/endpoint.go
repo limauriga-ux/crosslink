@@ -34,8 +34,7 @@ func RegisterEndpoint(registry *endpointadapter.Registry, runtime *Runtime) {
 	})
 }
 
-func (e *Endpoint) Start(adapter.StartStage) error { return nil }
-func (e *Endpoint) Close() error                   { return nil }
+func (e *Endpoint) Start(adapter.StartStage, *adapter.Scope) error { return nil }
 
 func (e *Endpoint) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	lease, err := e.runtime.Acquire()

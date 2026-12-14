@@ -944,6 +944,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 			DNSProtected:              publicStatus.DNSProtected,
 			DomesticDirect:            publicStatus.DomesticDirect,
 			DomesticRuleSets:          publicStatus.DomesticRuleSets,
+			DomesticUpdates:           publicStatus.DomesticUpdates,
 
 			ProbeCycles:              ps.Cycles,
 			ProbeFailures:            ps.Failures,

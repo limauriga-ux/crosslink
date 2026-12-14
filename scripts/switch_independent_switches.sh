@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-VERSION="0.4.2"
+VERSION="0.5.0"
 DMG_NAME="CrossLink-v${VERSION}-darwin-arm64.dmg"
-DMG_SHA256="1cf6580fe86e22f7da233db1748ff50d818b1cb322e87effe0f6eff1dc371a53"
+DMG_SHA256="6ba6d892d3fe5442a7a04f7574012e67ca850841e25967dfeac65a4e2566a14c"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 LOCAL_DMG="$REPO_ROOT/dist/$DMG_NAME"

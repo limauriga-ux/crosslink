@@ -3,6 +3,7 @@ package corpendpoint
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -113,6 +114,21 @@ func TestAuthenticationScopeOverridesCorporateSuffix(t *testing.T) {
 	}
 	if public.calls != 2 {
 		t.Fatalf("corporate sibling leaked to public DNS: calls=%d", public.calls)
+	}
+}
+
+func TestCorporateDNSFallbackNeverLeaksOrUsesPublicDNS(t *testing.T) {
+	query := new(mdns.Msg)
+	query.SetQuestion("i-ai-gw.stepx.com.", mdns.TypeA)
+	public := &fakeDNSTransport{tag: "public-doh"}
+	runtime := NewRuntime()
+	runtime.UpdateRoutes(nil, []string{"stepx.com"}, []netip.Addr{netip.MustParseAddr("10.142.5.20")}, false)
+	transport := &DNSTransport{runtime: runtime, publicTransports: []adapter.DNSTransport{public}}
+	if _, err := transport.ExchangeCorporateFallback(context.Background(), query); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("inactive CorpLink fallback error = %v, want unavailable", err)
+	}
+	if public.calls != 0 {
+		t.Fatalf("corporate fallback leaked to public DNS: %d", public.calls)
 	}
 }
 

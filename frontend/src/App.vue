@@ -5,6 +5,7 @@ import {
   FlaskConical,
   Globe2,
   Home,
+  Server,
   Settings,
 } from '@lucide/vue'
 import type { GlobalThemeOverrides } from 'naive-ui'
@@ -12,13 +13,14 @@ import { api } from './api/client'
 import { useAppStore } from './stores/app'
 import LoginDialog from './components/LoginDialog.vue'
 import OverviewPage from './components/OverviewPage.vue'
+import CorpLinkPage from './components/CorpLinkPage.vue'
 import ProfilesPage from './components/ProfilesPage.vue'
 import OpenVPNPage from './components/OpenVPNPage.vue'
 import TestsPage from './components/TestsPage.vue'
 import SettingsPage from './components/SettingsPage.vue'
 import type { VPNNode } from './types'
 
-type PageKey = 'overview' | 'profiles' | 'openvpn' | 'tests' | 'settings'
+type PageKey = 'overview' | 'corplink' | 'profiles' | 'openvpn' | 'tests' | 'settings'
 
 const page = ref<PageKey>('overview')
 const store = useAppStore()
@@ -44,6 +46,7 @@ let saveWindowTimer: number | undefined
 
 const nav = [
   { key: 'overview' as PageKey, label: '概览', icon: Home },
+  { key: 'corplink' as PageKey, label: 'CorpLink', icon: Server },
 	{ key: 'profiles' as PageKey, label: '公网代理', icon: Globe2 },
 	{ key: 'openvpn' as PageKey, label: 'OpenVPN', icon: BriefcaseBusiness },
   { key: 'tests' as PageKey, label: '测试', icon: FlaskConical },
@@ -300,7 +303,8 @@ function logout() {
             {{ store.lastError }}
           </n-alert>
 
-          <OverviewPage v-if="page === 'overview'" @select-node="onNodeSelected" @open-openvpn="page = 'openvpn'" />
+          <OverviewPage v-if="page === 'overview'" @open-openvpn="page = 'openvpn'" />
+          <CorpLinkPage v-else-if="page === 'corplink'" @select-node="onNodeSelected" />
 		  <ProfilesPage v-else-if="page === 'profiles'" />
           <OpenVPNPage v-else-if="page === 'openvpn'" />
           <TestsPage v-else-if="page === 'tests'" />

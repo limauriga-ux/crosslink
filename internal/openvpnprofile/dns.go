@@ -2,6 +2,7 @@ package openvpnprofile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -23,6 +24,14 @@ type StaticDNSOptions struct {
 	Endpoint string   `json:"endpoint"`
 	Servers  []string `json:"servers"`
 	Domains  []string `json:"domains"`
+	// Fallback optionally names the CorpLink DNS transport. It is queried in
+	// parallel and used only when the OpenVPN static resolver fails; its
+	// implementation must refuse non-corporate names and never query public DNS.
+	Fallback string `json:"fallback,omitempty"`
+}
+
+type corporateDNSFallback interface {
+	ExchangeCorporateFallback(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error)
 }
 
 type StaticDNSTransport struct {
@@ -31,6 +40,8 @@ type StaticDNSTransport struct {
 	endpointTag string
 	servers     []netip.Addr
 	domains     []string
+	fallbackTag string
+	fallback    corporateDNSFallback
 	dialer      N.Dialer
 }
 
@@ -69,6 +80,7 @@ func newStaticDNSTransport(ctx context.Context, _ log.ContextLogger, tag string,
 		endpointTag: options.Endpoint,
 		servers:     servers,
 		domains:     domains,
+		fallbackTag: strings.TrimSpace(options.Fallback),
 	}, nil
 }
 
@@ -103,13 +115,26 @@ func (t *StaticDNSTransport) PreferredDomain(domain string) bool {
 	return false
 }
 
-func (t *StaticDNSTransport) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
-	if t.dialer == nil {
-		return nil, fmt.Errorf("OpenVPN static DNS transport is not started")
+func (t *StaticDNSTransport) corporateFallback() corporateDNSFallback {
+	if t.fallback != nil {
+		return t.fallback
 	}
-	if len(message.Question) != 1 {
-		return nil, fmt.Errorf("OpenVPN static DNS exchange requires exactly one question")
+	if t.fallbackTag == "" {
+		return nil
 	}
+	manager := service.FromContext[adapter.DNSTransportManager](t.ctx)
+	if manager == nil {
+		return nil
+	}
+	transport, loaded := manager.Transport(t.fallbackTag)
+	if !loaded {
+		return nil
+	}
+	fallback, _ := transport.(corporateDNSFallback)
+	return fallback
+}
+
+func (t *StaticDNSTransport) exchangeStaticServers(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
 	var lastErr error
 	for _, server := range t.servers {
 		destination := M.SocksaddrFrom(server, 53)
@@ -128,6 +153,79 @@ func (t *StaticDNSTransport) Exchange(ctx context.Context, message *mdns.Msg) (*
 		lastErr = fmt.Errorf("no OpenVPN DNS server was attempted")
 	}
 	return nil, fmt.Errorf("OpenVPN static DNS exchange: %w", lastErr)
+}
+
+func (t *StaticDNSTransport) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
+	if t.dialer == nil {
+		return nil, fmt.Errorf("OpenVPN static DNS transport is not started")
+	}
+	if len(message.Question) != 1 {
+		return nil, fmt.Errorf("OpenVPN static DNS exchange requires exactly one question")
+	}
+	fallback := t.corporateFallback()
+	if fallback == nil {
+		return t.exchangeStaticServers(ctx, message)
+	}
+	queryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type lookup struct {
+		response *mdns.Msg
+		err      error
+	}
+	primaryCh := make(chan lookup, 1)
+	fallbackCh := make(chan lookup, 1)
+	go func() {
+		response, err := t.exchangeStaticServers(queryCtx, message)
+		primaryCh <- lookup{response, err}
+	}()
+	go func() {
+		response, err := fallback.ExchangeCorporateFallback(queryCtx, message)
+		fallbackCh <- lookup{response, err}
+	}()
+	var primaryErr, fallbackErr error
+	primaryOpen, fallbackOpen := true, true
+	for primaryOpen || fallbackOpen {
+		select {
+		case result := <-primaryCh:
+			primaryOpen = false
+			if result.err == nil {
+				return result.response, nil
+			}
+			primaryErr = result.err
+		case result := <-fallbackCh:
+			fallbackOpen = false
+			if result.err == nil {
+				if !primaryOpen {
+					return result.response, nil
+				}
+				// Both tunnels can carry the same suffix. Give the OpenVPN
+				// resolver a short chance to answer first, then use CorpLink
+				// DNS so a dead OpenVPN resolver cannot black-hole names.
+				timer := time.NewTimer(200 * time.Millisecond)
+				select {
+				case primary := <-primaryCh:
+					timer.Stop()
+					primaryOpen = false
+					if primary.err == nil {
+						return primary.response, nil
+					}
+					return result.response, nil
+				case <-timer.C:
+					return result.response, nil
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				}
+			}
+			fallbackErr = result.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if primaryErr == nil {
+		primaryErr = errors.New("no OpenVPN DNS result")
+	}
+	return nil, fmt.Errorf("OpenVPN static DNS exchange: %w (corporate fallback: %v)", primaryErr, fallbackErr)
 }
 
 func (t *StaticDNSTransport) ExchangeAsync(ctx context.Context, message *mdns.Msg, callback func(*mdns.Msg, error)) {

@@ -1,7 +1,7 @@
 // Layout is a local UI preference, independent of daemon and connection state.
 export const cards = {
-  switches: '独立开关', connection: '企业连接', nodes: '企业节点', proxy: '公网代理',
-  traffic: '流量统计', boundary: '企业路由边界', diagnostics: '连接诊断',
+  switches: '独立开关', proxy: '公网代理', traffic: '流量统计',
+  boundary: '企业路由边界', diagnostics: '连接诊断',
 } as const
 export type CardID = keyof typeof cards
 export interface Tile { id: CardID; wide: boolean; height: number | null }

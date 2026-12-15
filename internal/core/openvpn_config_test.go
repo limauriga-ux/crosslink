@@ -123,6 +123,12 @@ func TestCompileOpenVPNEndpointAndPriority(t *testing.T) {
 	if serverTags[openvpnprofile.PushedDNSTag] || !serverTags[openvpnprofile.StaticDNSTag] {
 		t.Fatalf("OpenVPN DNS servers = %#v", serverTags)
 	}
+	for _, raw := range servers {
+		server := raw.(map[string]any)
+		if server["tag"] == openvpnprofile.StaticDNSTag && server["fallback"] != dnsTransportTag {
+			t.Fatalf("OpenVPN static DNS server missing CorpLink fallback: %#v", server)
+		}
+	}
 	dnsRules := dns["rules"].([]any)
 	if len(dnsRules) != 3 || dnsRules[0].(map[string]any)["server"] != dnsTransportTag || dnsRules[1].(map[string]any)["server"] != openvpnprofile.StaticDNSTag {
 		t.Fatalf("DNS rule order = %#v", dnsRules)

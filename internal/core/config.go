@@ -254,6 +254,7 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 				"endpoint": openvpnprofile.EndpointTag,
 				"servers":  append([]string(nil), openVPN.profile.DNSServers...),
 				"domains":  append([]string(nil), openVPN.profile.Domains...),
+				"fallback": dnsTransportTag,
 			})
 			dnsRules = append(dnsRules, map[string]any{
 				"preferred_by": []string{openvpnprofile.StaticDNSTag},

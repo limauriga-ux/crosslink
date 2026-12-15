@@ -118,6 +118,20 @@ func (t *DNSTransport) ExchangeAsync(ctx context.Context, message *mdns.Msg, cal
 	}()
 }
 
+// ExchangeCorporateFallback lets the OpenVPN static DNS path retry an
+// enterprise name through the live CorpLink tunnel when both tunnels overlap
+// on the same suffix. It never falls back to public DoH, and returns
+// ErrUnavailable when no CorpLink generation is active.
+func (t *DNSTransport) ExchangeCorporateFallback(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
+	if len(message.Question) != 1 {
+		return nil, fmt.Errorf("corporate DNS fallback requires exactly one question")
+	}
+	if len(t.runtime.DNSServers()) == 0 {
+		return nil, ErrUnavailable
+	}
+	return t.exchangeCorporate(ctx, message)
+}
+
 func (t *DNSTransport) exchangeCorporate(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
 	servers := t.runtime.DNSServers()
 	if len(servers) == 0 {

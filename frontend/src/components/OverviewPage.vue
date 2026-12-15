@@ -1,30 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { BarChart3, Eye, EyeOff, Globe2, MapPin, Power, RefreshCw, Server, SlidersHorizontal, Zap } from '@lucide/vue'
+import { BarChart3, Eye, EyeOff, Globe2, MapPin, RefreshCw, SlidersHorizontal } from '@lucide/vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
 import { loadOpenVPNLogin, openOpenVPNWebAuth, openVPNWebAuthURL } from '../openvpnLogin'
 import { useAppStore } from '../stores/app'
-import type { IPInfoResult, ProxyGroupResult, VPNNode } from '../types'
+import type { IPInfoResult, ProxyGroupResult } from '../types'
 
 import OverviewGrid from './OverviewGrid.vue'
 import type { CardID } from '../overviewLayout'
 
 const editingLayout = ref(false)
-const emit = defineEmits<{ 'select-node': [node: VPNNode]; 'open-openvpn': [] }>()
+const emit = defineEmits<{ 'open-openvpn': [] }>()
 const store = useAppStore()
 const message = useMessage()
 
 const connecting = ref(false)
 const cancellingReconnect = ref(false)
 const error = ref('')
-const connectedAt = ref<number | null>(null)
-const duration = ref('')
 const txTotal = ref('')
 const rxTotal = ref('')
 const txRate = ref('')
 const rxRate = ref('')
-let durationTimer: number | undefined
 let statsTimer: number | undefined
 let reconnectTimer: number | undefined
 let prevTx = 0, prevRx = 0, prevStatsAt = 0
@@ -91,11 +88,6 @@ async function loadPublicGroups() {
 }
 onMounted(loadPublicGroups)
 
-const ipDisplay = computed(() => store.vpnIP || '—')
-const dnsDisplay = computed(() => store.vpnDNS || '—')
-const protocolDisplay = computed(() => store.vpnProtocol || '—')
-const durationDisplay = computed(() => duration.value || '—')
-
 // Backoff countdown is driven by reconnect_backoff_to alone, NOT gated on
 // reconnecting: in State E the retry loop keeps refreshing backoff_to while
 // reconnecting is stuck false, and the countdown must keep running there.
@@ -118,16 +110,6 @@ function formatWait(seconds: number): string {
     return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
   }
   return `${seconds} 秒`
-}
-
-function formatDuration(ms: number): string {
-  const s = Math.floor(ms / 1000)
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const sec = s % 60
-  if (h > 0) return `${h}h ${m}m ${sec}s`
-  if (m > 0) return `${m}m ${sec}s`
-  return `${sec}s`
 }
 
 function formatRate(bytesPerSec: number): string {
@@ -198,9 +180,6 @@ const txSpark = computed(() => sparkPoints(txHistory.value, sparkMax.value))
 const rxSpark = computed(() => sparkPoints(rxHistory.value, sparkMax.value))
 
 function startTimers() {
-  // Use daemon's connectedAt if available, otherwise fall back to now
-  connectedAt.value = store.vpnConnectedAt > 0 ? store.vpnConnectedAt * 1000 : Date.now()
-  duration.value = formatDuration(Date.now() - connectedAt.value)
   txTotal.value = ''
   rxTotal.value = ''
   txRate.value = ''
@@ -208,15 +187,10 @@ function startTimers() {
   txHistory.value = []
   rxHistory.value = []
   prevStatsAt = 0
-  durationTimer = window.setInterval(() => {
-    if (connectedAt.value) duration.value = formatDuration(Date.now() - connectedAt.value)
-  }, 1000)
   statsTimer = window.setInterval(pollStats, 1000)
 }
 
 function stopTimers() {
-  connectedAt.value = null
-  duration.value = ''
   txTotal.value = ''
   rxTotal.value = ''
   txRate.value = ''
@@ -224,7 +198,6 @@ function stopTimers() {
   txHistory.value = []
   rxHistory.value = []
   prevStatsAt = 0
-  if (durationTimer) { window.clearInterval(durationTimer); durationTimer = undefined }
   if (statsTimer) { window.clearInterval(statsTimer); statsTimer = undefined }
 }
 
@@ -252,14 +225,6 @@ watch(() => store.vpnConnected, (v) => {
 // running" disclosure, so no toast is needed here; the detail card keeps a
 // single hint line pointing at the tray icon.
 
-// When we get a connectedAt from daemon (e.g. app re-opened while VPN already running),
-// update the connectedAt so duration reflects actual connection time.
-watch(() => store.vpnConnectedAt, (ts) => {
-  if (ts > 0 && store.vpnConnected) {
-    connectedAt.value = ts * 1000 // convert to ms
-  }
-})
-
 watch(() => store.vpnInFlight, (v) => {
   if (v) startReconnectTimer()
   else stopReconnectTimer()
@@ -268,23 +233,6 @@ watch(() => store.vpnInFlight, (v) => {
 onUnmounted(() => {
   stopTimers()
   stopReconnectTimer()
-  if (pingTimer) { window.clearInterval(pingTimer); pingTimer = undefined }
-})
-
-const powerLabel = computed(() => {
-  if (store.vpnConnected) return '企业已连接'
-  if (cancellingReconnect.value) return '取消中...'
-  if (store.vpnInFlight) return '企业重连中...'
-  if (connecting.value) return '企业连接中...'
-  if (store.selectedNodeId) return '连接企业网络'
-  return '企业未连接'
-})
-
-// Visual state of the power button: off | working (connecting/reconnecting) | on.
-const powerState = computed(() => {
-  if (store.vpnConnected) return 'on'
-  if (connecting.value || store.vpnInFlight || cancellingReconnect.value) return 'working'
-  return 'off'
 })
 
 // The system TUN and public proxy graph remain active while only the corporate
@@ -295,106 +243,6 @@ const statusLine = computed(() => {
   if (store.vpnInFlight) return `${publicLabel} · 企业链路重连中`
   return `${publicLabel} · 企业链路未连接`
 })
-
-// ── Node list (inline, replaces the old selection dialog) ───────────────────
-const nodes = ref<VPNNode[]>([])
-const nodesError = ref('')
-const nodesBusy = ref(false)
-const pinging = ref(false)
-let pingTimer: number | undefined
-
-// Public proxy traffic and the system TUN survive every corporate node swap.
-const switchingLive = computed(() => store.vpnConnected || store.vpnInFlight)
-
-watch(() => store.isAuthenticated, (v) => {
-  if (v && !nodes.value.length) loadNodes()
-}, { immediate: true })
-
-async function loadNodes() {
-  nodesBusy.value = true
-  nodesError.value = ''
-  try {
-    const res = await api.listVPNNodes()
-    if (!res.ok) { nodesError.value = res.error || '获取节点失败'; return }
-    nodes.value = (res.nodes || []).map(n => ({ ...n, latency_ms: -1 }))
-    pingAllStreaming()
-    // Keep the displayed latency fresh while the page is open.
-    if (!pingTimer) {
-      pingTimer = window.setInterval(() => { if (!pinging.value) pingAllStreaming() }, 60000)
-    }
-  } catch (e) {
-    nodesError.value = String(e)
-  } finally {
-    nodesBusy.value = false
-  }
-}
-
-function applyPingResult(index: number, latency: number) {
-  const node = nodes.value[index]
-  if (!node) return
-  nodes.value[index] = { ...node, latency_ms: latency }
-  // Keep the selected node's persisted latency from going stale.
-  if (node.id === store.selectedNodeId) store.selectedNodeLatency = latency
-}
-
-function pingAllStreaming() {
-  if (!nodes.value.length) return
-  pinging.value = true
-  let done = 0
-  nodes.value.forEach((node, i) => {
-    api.pingSingleNode(node.id).then(pr => {
-      if (pr.ok && pr.nodes && pr.nodes[0]) applyPingResult(i, pr.nodes[0].latency_ms)
-    }).catch(() => {}).finally(() => {
-      done++
-      if (done === nodes.value.length) pinging.value = false
-    })
-  })
-}
-
-function pingNodes() {
-  nodes.value = nodes.value.map(n => ({ ...n, latency_ms: -1 }))
-  pingAllStreaming()
-}
-
-function selectNode(node: VPNNode) {
-  emit('select-node', node)
-}
-
-// Pick the fastest node among those with a valid measurement.
-function selectFastest() {
-  const measured = nodes.value.filter(n => n.latency_ms > 0 && n.latency_ms < 9999)
-  if (!measured.length) return
-  const fastest = measured.reduce((a, b) => (a.latency_ms <= b.latency_ms ? a : b))
-  selectNode(fastest)
-}
-
-function isCurrent(node: VPNNode): boolean {
-  return store.selectedNodeId === node.id
-}
-
-// latency_ms >= 9999 is the daemon's "unmeasured/timeout" sentinel.
-function latencyLabel(ms: number): string {
-  if (ms < 0) return '测速中'
-  if (ms === 0 || ms >= 9999) return '超时'
-  return `${ms} ms`
-}
-
-// Signal strength: 4 bars excellent … 1 bar poor, 0 when unknown.
-function latencyBars(ms: number): number {
-  if (ms <= 0 || ms >= 9999) return 0
-  if (ms < 60) return 4
-  if (ms < 120) return 3
-  if (ms < 300) return 2
-  return 1
-}
-
-function latencyClass(ms: number): string {
-  if (ms < 0) return 'lat-pinging'
-  if (ms === 0 || ms >= 9999) return 'lat-unknown'
-  if (ms < 100) return 'lat-good'
-  if (ms < 300) return 'lat-ok'
-  return 'lat-bad'
-}
 
 async function handlePowerClick() {
   // connected is checked first on purpose: on the 253c6eb daemon baseline a
@@ -698,7 +546,7 @@ const diagRows = computed(() => {
 
 const hiddenTiles = computed<CardID[]>(() => {
   const hidden: CardID[] = []
-  if (!store.isAuthenticated) hidden.push('nodes', 'boundary')
+  if (!store.isAuthenticated) hidden.push('boundary')
   if (!store.vpnServing || !diagRows.value.length) hidden.push('diagnostics')
   return hidden
 })
@@ -761,83 +609,6 @@ const hiddenTiles = computed<CardID[]>(() => {
         </div>
       </div>
     </div>
-
-    </template>
-    <template #connection>
-      <div class="card home-card">
-        <div class="home-card-title"><Zap :size="15" /> 企业连接</div>
-        <div class="conn-body">
-          <div class="power-ring" :class="powerState">
-            <button
-              class="power-btn"
-              :class="powerState"
-              :disabled="connecting || cancellingReconnect"
-              @click="handlePowerClick"
-            >
-              <Power :size="26" />
-            </button>
-          </div>
-          <div class="conn-info">
-            <div class="conn-action">{{ powerLabel }}</div>
-            <div v-if="store.vpnConnected" class="conn-kvs">
-              <div class="conn-kv"><span>IP 地址</span><strong>{{ ipDisplay }}</strong></div>
-              <div class="conn-kv"><span>DNS</span><strong>{{ dnsDisplay }}</strong></div>
-              <div class="conn-kv"><span>传输协议</span><strong>{{ protocolDisplay }}</strong></div>
-              <div class="conn-kv"><span>在线时长</span><strong>{{ durationDisplay }}</strong></div>
-            </div>
-            <div v-else class="conn-hint">{{ store.selectedNodeId ? '点击按钮连接所选企业节点' : '请先在右侧选择企业节点' }}</div>
-          </div>
-        </div>
-      </div>
-
-    </template>
-    <template #nodes>
-      <div v-if="store.isAuthenticated" class="card home-card nodes-card">
-        <div class="home-card-title nodes-card-head">
-          <span class="nodes-title"><Server :size="15" /> 企业节点</span>
-          <span class="nodes-head-actions">
-            <n-button size="tiny" tertiary :disabled="pinging || !nodes.length" @click="selectFastest">
-              <template #icon><Zap :size="13" /></template>
-              选最快
-            </n-button>
-            <n-button size="tiny" tertiary :loading="pinging" @click="pingNodes">测速</n-button>
-          </span>
-        </div>
-        <n-alert v-if="nodesError" type="error" :show-icon="false" class="nodes-alert">{{ nodesError }}</n-alert>
-        <div v-else-if="switchingLive" class="nodes-mode-hint">
-          统一核心：切换企业节点时，系统 TUN 与公网代理保持运行
-        </div>
-        <n-spin :show="nodesBusy">
-          <div v-if="!nodes.length && !nodesBusy" class="nodes-empty">暂无节点，请检查账号或网络</div>
-          <div class="nodes-grid">
-            <button
-              v-for="node in nodes"
-              :key="node.id"
-              class="node-row"
-              :class="{ current: isCurrent(node) }"
-              @click="selectNode(node)"
-            >
-              <div class="node-info">
-                <strong>
-                  {{ node.name }}
-                  <n-tag v-if="isCurrent(node)" size="tiny" type="success" class="current-tag">当前</n-tag>
-                </strong>
-                <span :class="['node-latency', latencyClass(node.latency_ms)]">
-                  {{ latencyLabel(node.latency_ms) }}
-                </span>
-              </div>
-              <div class="signal-bars" :class="latencyClass(node.latency_ms)">
-                <span
-                  v-for="bar in 4"
-                  :key="bar"
-                  class="bar"
-                  :class="{ filled: bar <= latencyBars(node.latency_ms) }"
-                />
-              </div>
-            </button>
-          </div>
-        </n-spin>
-      </div>
 
     </template>
     <template #proxy>
@@ -1095,255 +866,6 @@ summary { cursor: pointer; color: var(--ec-text-2); }
 .home-card-title svg {
   color: var(--ec-primary);
 }
-
-/* ── 连接卡 ── */
-.conn-body {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-
-/* 只有虚线环在转：旋转放在伪元素上，按钮本体永远不旋转，
-   避免环与按钮两条动画相位错开导致的歪斜。
-   pointer-events: none 是必须的 —— 定位的伪元素绘制在静态按钮之上，
-   没有它整个圆形区域会拦截掉落在按钮上的点击。 */
-.power-ring {
-  position: relative;
-  width: 88px;
-  height: 88px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.power-ring::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 2px dashed var(--ec-inactive);
-  transition: border-color 0.3s;
-  pointer-events: none;
-}
-
-.power-ring.on::before {
-  border-color: var(--ec-primary);
-  animation: spin 8s linear infinite;
-}
-
-.power-ring.working::before {
-  border-color: var(--ec-warning);
-  animation: ring-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-@keyframes ring-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
-.power-btn {
-  position: relative;
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  border: none;
-  background: var(--ec-inactive);
-  color: white;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.3s, box-shadow 0.3s, transform 0.1s;
-}
-
-.power-btn:active { transform: scale(0.95); }
-
-.power-btn.on {
-  background: var(--ec-primary);
-  box-shadow: 0 0 20px rgba(47, 111, 237, 0.35);
-}
-
-.power-btn.working {
-  background: var(--ec-warning);
-}
-
-.conn-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.conn-action {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ec-text-1);
-  margin-bottom: 8px;
-}
-
-.conn-kvs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 14px;
-}
-
-.conn-kv {
-  min-width: 0;
-}
-
-.conn-kv span {
-  display: block;
-  font-size: 11px;
-  color: var(--ec-text-3);
-}
-
-.conn-kv strong {
-  display: block;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ec-text-1);
-  overflow-wrap: anywhere;
-}
-
-.conn-hint {
-  font-size: 13px;
-  color: var(--ec-text-3);
-}
-
-/* ── 服务器列表卡（半宽，与原服务器卡同槽位，列表内部滚动） ── */
-.nodes-card {
-  display: flex;
-  flex-direction: column;
-}
-
-.nodes-card-head {
-  justify-content: space-between;
-  width: 100%;
-}
-
-.nodes-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.nodes-title svg {
-  color: var(--ec-primary);
-}
-
-.nodes-head-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.nodes-alert {
-  margin-bottom: 10px;
-}
-
-.nodes-mode-hint {
-  font-size: 12px;
-  color: var(--ec-text-3);
-  margin: -4px 0 10px;
-}
-
-.nodes-empty {
-  text-align: center;
-  color: var(--ec-text-3);
-  font-size: 13px;
-  padding: 24px 0;
-}
-
-.nodes-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 6px;
-  max-height: 168px;
-  overflow-y: auto;
-}
-
-.node-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--ec-border-soft);
-  border-radius: var(--ec-radius-sm);
-  background: var(--ec-panel);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-.node-row:hover {
-  border-color: var(--ec-primary);
-  box-shadow: var(--ec-shadow-sm);
-}
-
-.node-row.current {
-  border-color: var(--ec-primary);
-  background: var(--ec-primary-soft);
-}
-
-.node-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.node-info strong {
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.current-tag {
-  flex-shrink: 0;
-}
-
-.node-latency {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.signal-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 14px;
-  flex-shrink: 0;
-}
-
-.signal-bars .bar {
-  width: 3px;
-  border-radius: 1px;
-  background: var(--ec-border);
-}
-
-.signal-bars .bar:nth-child(1) { height: 4px; }
-.signal-bars .bar:nth-child(2) { height: 7px; }
-.signal-bars .bar:nth-child(3) { height: 10px; }
-.signal-bars .bar:nth-child(4) { height: 13px; }
-
-.signal-bars.lat-good .bar.filled { background: var(--ec-success); }
-.signal-bars.lat-ok .bar.filled { background: var(--ec-warning); }
-.signal-bars.lat-bad .bar.filled { background: var(--ec-danger); }
-
-.lat-good { color: var(--ec-success); }
-.lat-ok   { color: var(--ec-warning); }
-.lat-bad  { color: var(--ec-danger); }
-.lat-unknown { color: var(--ec-text-3); }
-.lat-pinging { color: var(--ec-text-3); font-style: italic; }
 
 /* ── 连接选项 ── */
 .option-row {

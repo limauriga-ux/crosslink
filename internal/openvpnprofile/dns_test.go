@@ -145,6 +145,57 @@ func TestStaticDNSTransportFailureDoesNotProducePublicFallback(t *testing.T) {
 	}
 }
 
+type fakeCorporateDNSFallback struct {
+	calls    int
+	response *mdns.Msg
+	err      error
+}
+
+func (f *fakeCorporateDNSFallback) ExchangeCorporateFallback(context.Context, *mdns.Msg) (*mdns.Msg, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.response, nil
+}
+
+func TestStaticDNSTransportFallsBackToCorpLinkWhenOpenVPNDNSStalls(t *testing.T) {
+	response := new(mdns.Msg)
+	response.Response = true
+	fallback := &fakeCorporateDNSFallback{response: response}
+	transport := &StaticDNSTransport{
+		servers:  []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		dialer:   &staticDNSTestDialer{stall: true},
+		fallback: fallback,
+	}
+	query := new(mdns.Msg)
+	query.SetQuestion("i-ai-gw.stepx.com.", mdns.TypeA)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	got, err := transport.Exchange(ctx, query)
+	if err != nil || got != response || fallback.calls != 1 {
+		t.Fatalf("fallback response=%p calls=%d err=%v", got, fallback.calls, err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("fallback took %s", elapsed)
+	}
+}
+
+func TestStaticDNSTransportFallbackDoesNotHideBothFailures(t *testing.T) {
+	transport := &StaticDNSTransport{
+		servers:  []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		dialer:   &staticDNSTestDialer{fail: errors.New("openvpn down")},
+		fallback: &fakeCorporateDNSFallback{err: errors.New("corplink down")},
+	}
+	query := new(mdns.Msg)
+	query.SetQuestion("internal.example.", mdns.TypeA)
+	_, err := transport.Exchange(context.Background(), query)
+	if err == nil || !strings.Contains(err.Error(), "openvpn down") || !strings.Contains(err.Error(), "corplink down") {
+		t.Fatalf("combined failure = %v", err)
+	}
+}
+
 func TestStaticDNSTransportHonorsContextTimeout(t *testing.T) {
 	transport := &StaticDNSTransport{
 		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},

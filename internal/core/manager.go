@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,7 @@ import (
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
+	"github.com/limauriga-ux/crosslink/internal/daemonipc"
 	"github.com/limauriga-ux/crosslink/internal/netroute"
 	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
 	"github.com/limauriga-ux/crosslink/internal/wgdevice"
@@ -629,6 +632,19 @@ func (m *Manager) stopCoreLocked() error {
 	return err
 }
 
+// UpdateDomesticRules refreshes both CN rule sets on demand regardless of the
+// optional scheduled auto-update setting. The live core hot-reloads the files.
+func (m *Manager) UpdateDomesticRules(ctx context.Context) ([]daemonipc.RuleUpdateStatus, error) {
+	m.lifecycleMu.Lock()
+	u := m.domesticUpdates
+	m.lifecycleMu.Unlock()
+	if u == nil {
+		return nil, errors.New("domestic rules are not active; enable domestic direct routing and ensure the core is running")
+	}
+	err := u.requestUpdate(ctx)
+	return u.snapshot(), err
+}
+
 func (m *Manager) Reload(cfg *appconfig.Config) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
@@ -644,14 +660,26 @@ func (m *Manager) Reload(cfg *appconfig.Config) error {
 		return fmt.Errorf("validate core reload: %w", err)
 	}
 
+	previousConfig := m.cfg
+	previousSelections := m.proxySelections
+	// The auto-update preference does not affect the sing-box data plane.
+	// Apply it to the existing updater instead of restarting TUN and both
+	// tunnels just because the user flipped that switch.
+	if m.instance != nil && onlyDomesticAutoUpdateChanged(previousConfig, cfg) {
+		m.cfg = cfg
+		m.proxySelections = loadProxySelections(cfg)
+		if m.domesticUpdates != nil {
+			m.domesticUpdates.setAuto(cfg.Core.DomesticRuleAutoUpdate)
+		}
+		return nil
+	}
+
 	// Compile before touching the live core. A malformed profile or unusable
 	// bundled rule-set cache must not tear down working public connectivity.
 	if _, err := compileConfigWithOpenVPN(cfg, m.openVPN); err != nil {
 		return fmt.Errorf("validate core reload: %w", err)
 	}
 
-	previousConfig := m.cfg
-	previousSelections := m.proxySelections
 	m.cfg = cfg
 	m.proxySelections = loadProxySelections(cfg)
 	if m.instance == nil {
@@ -676,6 +704,16 @@ func (m *Manager) Reload(cfg *appconfig.Config) error {
 		return fmt.Errorf("start reloaded core: %w; previous core restored", err)
 	}
 	return nil
+}
+
+func onlyDomesticAutoUpdateChanged(previous, next *appconfig.Config) bool {
+	if previous == nil || next == nil || previous.Core.DomesticRuleAutoUpdate == next.Core.DomesticRuleAutoUpdate {
+		return false
+	}
+	a, b := *previous, *next
+	a.Core.DomesticRuleAutoUpdate = false
+	b.Core.DomesticRuleAutoUpdate = false
+	return reflect.DeepEqual(a, b)
 }
 
 // DisconnectCorpLink removes only the corporate endpoint generation. The

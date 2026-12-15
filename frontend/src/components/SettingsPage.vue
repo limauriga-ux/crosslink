@@ -15,6 +15,9 @@ const resultDetails = ref('')
 const version = ref('')
 const cleanupBusy = ref(false)
 const cleanupMsg = ref('')
+const ruleAutoBusy = ref(false)
+const ruleUpdateBusy = ref(false)
+const ruleUpdateMsg = ref('')
 const configSaveMsg = ref('')
 const tunIndex = computed<number | null>({
   get() {
@@ -36,10 +39,11 @@ watchEffect(() => {
   store.config.corplink.insecure_skip_verify ??= false
   store.config.corplink.debug_http_body ??= false
 	store.config.openvpn ||= { profile: '~/.crosslink/openvpn/profile.json' }
-  store.config.core ||= { profile: '~/.crosslink/proxy.json', rules: '~/.crosslink/rules.json', rule_set_dir: '~/.crosslink/rulesets', state_file: '~/.crosslink/proxy-state.json', domestic_direct: true, public_proxy_enabled: true, tun_enabled: true, mixed_port: 7890, log_level: 'info' }
+	store.config.core ||= { profile: '~/.crosslink/proxy.json', rules: '~/.crosslink/rules.json', rule_set_dir: '~/.crosslink/rulesets', state_file: '~/.crosslink/proxy-state.json', domestic_direct: true, domestic_rule_auto_update: false, public_proxy_enabled: true, tun_enabled: true, mixed_port: 7890, log_level: 'info' }
 	store.config.core.rules ||= '~/.crosslink/rules.json'
 	store.config.core.rule_set_dir ||= '~/.crosslink/rulesets'
 	store.config.core.domestic_direct ??= true
+	store.config.core.domestic_rule_auto_update ??= false
 	store.config.core.public_proxy_enabled ??= true
 })
 
@@ -47,6 +51,33 @@ function addDNS() {
   if (!store.config) return
   store.config.dns.upstream ||= []
   store.config.dns.upstream.push('https://cloudflare-dns.com/dns-query')
+}
+
+async function saveRuleAutoUpdate(value: boolean) {
+  if (!store.config) return
+  ruleAutoBusy.value = true
+  ruleUpdateMsg.value = ''
+  store.config.core.domestic_rule_auto_update = value
+  try {
+    ruleUpdateMsg.value = (await store.saveConfig()) ? (value ? '已开启自动更新' : '已关闭自动更新') : (store.lastError || '保存失败')
+    if (!ruleUpdateMsg.value.startsWith('已')) store.config.core.domestic_rule_auto_update = !value
+  } finally {
+    ruleAutoBusy.value = false
+  }
+}
+
+async function updateRulesNow() {
+  ruleUpdateBusy.value = true
+  ruleUpdateMsg.value = ''
+  try {
+    const res = await api.updateDomesticRules()
+    ruleUpdateMsg.value = res.ok ? '已完成检查并应用可用规则' : (res.summary || '更新失败')
+    await store.refreshVPNStatus()
+  } catch (e) {
+    ruleUpdateMsg.value = String(e)
+  } finally {
+    ruleUpdateBusy.value = false
+  }
 }
 
 async function doSaveConfig() {
@@ -138,7 +169,15 @@ async function doLogout() {
       <p v-if="!store.vpnDiagnostics?.core_running" class="muted">服务未运行或状态不可用。</p>
       <p v-else-if="!store.vpnDiagnostics.domestic_direct" class="muted">国内直连已关闭，不检查更新。</p>
       <template v-else>
-        <p class="muted">每天从 SagerNet 检查域名和 IP 库，失败时保留可用规则。首次离线使用内置库。</p>
+        <p class="muted">规则库来自 SagerNet 官方源；下载或校验失败时保留当前可用规则。首次离线使用内置库。</p>
+        <div class="rule-auto-row">
+          <span>自动检查更新（每 24 小时）</span>
+          <n-switch :value="store.config?.core.domestic_rule_auto_update === true" :loading="ruleAutoBusy" @update:value="saveRuleAutoUpdate" />
+        </div>
+        <div class="button-row">
+          <n-button size="small" type="primary" :loading="ruleUpdateBusy" @click="updateRulesNow">立即更新</n-button>
+          <span v-if="ruleUpdateMsg" class="muted">{{ ruleUpdateMsg }}</span>
+        </div>
         <div v-for="r in store.vpnDiagnostics.domestic_updates" :key="r.name" class="rule-update">
           <strong>{{ r.name }}</strong> · {{ r.last_success ? `上次成功检查：${new Date(r.last_success * 1000).toLocaleString()}` : '内置规则 · 尚未成功更新' }}
           <div v-if="r.error" class="err">最近更新失败：{{ r.error }}</div>
@@ -237,6 +276,7 @@ async function doLogout() {
 
 <style scoped>
 .rule-update { margin-block: 6px; overflow-wrap: anywhere; }
+.rule-auto-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:10px 0; }
 .logout-section {
   margin-top: 24px;
   padding-top: 16px;

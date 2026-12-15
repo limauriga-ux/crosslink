@@ -28,6 +28,9 @@ func TestDefaultConfigUsesSecureUnifiedCore(t *testing.T) {
 	if !cfg.Core.DomesticDirect || !cfg.Core.PublicProxyEnabled || cfg.Core.RuleSetDir != "~/.crosslink/rulesets" {
 		t.Fatalf("domestic rules default = enabled:%v public:%v dir:%q", cfg.Core.DomesticDirect, cfg.Core.PublicProxyEnabled, cfg.Core.RuleSetDir)
 	}
+	if cfg.Core.DomesticRuleAutoUpdate {
+		t.Fatal("domestic rule auto-update must default off")
+	}
 	if len(cfg.DNS.Upstream) == 0 {
 		t.Fatal("public DoH defaults are empty")
 	}

@@ -6,7 +6,7 @@ export interface ConfigDocument {
   direct_outbound: { interface: string }
   corplink: { company_name: string; insecure_skip_verify: boolean; debug_http_body: boolean }
   openvpn: { profile: string }
-  core: { profile: string; rules: string; rule_set_dir: string; state_file: string; domestic_direct: boolean; public_proxy_enabled: boolean; tun_enabled: boolean; mixed_port: number; log_level: string }
+  core: { profile: string; rules: string; rule_set_dir: string; state_file: string; domestic_direct: boolean; domestic_rule_auto_update: boolean; public_proxy_enabled: boolean; tun_enabled: boolean; mixed_port: number; log_level: string }
   log: { level: string; file: string; max_size: string; max_age: number }
 }
 

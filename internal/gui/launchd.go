@@ -143,16 +143,51 @@ func (s *Service) managedLaunchServiceRequest(req LaunchServiceRequest) (LaunchS
 	return managed, nil
 }
 
+// darwinReloadLaunchServiceScript returns a shell function that reloads the
+// LaunchDaemon without leaving it unloaded. launchctl bootout is asynchronous:
+// bootstrapping immediately after it can fail with EIO (or because the old job
+// is still registered), which previously aborted the installer's `set -e`
+// script after the helper and plist were replaced. The next update then had no
+// launchd service at all (and therefore no daemon socket). Wait for the old job
+// to disappear, retry bootstrap until launchd accepts it, then verify the job is
+// loaded.
+func darwinReloadLaunchServiceScript(label string) string {
+	service := shellQuote("system/" + label)
+	return fmt.Sprintf(`reload_darwin_launch_service() {
+  launchctl bootout %s >/dev/null 2>&1 || true
+  wait_unload=0
+  while launchctl print %s >/dev/null 2>&1; do
+    wait_unload=$((wait_unload + 1))
+    if [ "$wait_unload" -ge 50 ]; then
+      echo "old crosslink launch service did not unload" >&2
+      exit 1
+    fi
+    /bin/sleep 0.1
+  done
+  load_attempt=0
+  while :; do
+    if launchctl bootstrap system %s 2>/dev/null; then
+      break
+    fi
+    load_attempt=$((load_attempt + 1))
+    if [ "$load_attempt" -ge 30 ]; then
+      echo "crosslink launch service failed to load" >&2
+      exit 1
+    fi
+    /bin/sleep 0.2
+  done
+  launchctl enable %s
+  launchctl kickstart -k %s
+  launchctl print %s >/dev/null
+}
+reload_darwin_launch_service`, service, service, shellQuote(darwinLaunchDaemonPath), service, service, service)
+}
+
 func (s *Service) startDarwinLaunchService(req LaunchServiceRequest) CommandResult {
 	if s.darwinServiceNeedsUpdate(req) {
 		return s.installDarwinLaunchService(req)
 	}
-	script := fmt.Sprintf(
-		"launchctl bootstrap system %s 2>/dev/null; true && launchctl enable system/%s && launchctl kickstart -k system/%s",
-		shellQuote(darwinLaunchDaemonPath),
-		shellQuote(req.Label),
-		shellQuote(req.Label),
-	)
+	script := darwinReloadLaunchServiceScript(req.Label)
 	osa := fmt.Sprintf("do shell script %s with administrator privileges", appleScriptQuote(script))
 	res := s.runner.Run(nilContext(), RunRequest{Path: "osascript", Args: []string{"-e", osa}, Timeout: privilegedRunTimeout})
 	return commandResult(res)
@@ -167,13 +202,12 @@ func (s *Service) installDarwinLaunchService(req LaunchServiceRequest) CommandRe
 	helperTemp := req.BinaryPath + ".new"
 	plistTemp := darwinLaunchDaemonPath + ".new"
 	script := fmt.Sprintf(
-		"set -e; test ! -L %s; /usr/bin/install -d -o root -g wheel -m 0755 %s; /bin/rm -f %s; /usr/bin/install -o root -g wheel -m 0755 %s %s; actual=$(/usr/bin/shasum -a 256 %s); actual=${actual%%%% *}; test \"$actual\" = %s; /bin/mv -f %s %s; /usr/sbin/chown root:wheel %s; /bin/chmod 0755 %s; /bin/rm -f %s; /usr/bin/printf %%s %s > %s; /usr/sbin/chown root:wheel %s; /bin/chmod 0644 %s; /bin/mv -f %s %s; (launchctl bootout system/%s 2>/dev/null || true); launchctl bootstrap system %s; launchctl enable system/%s; launchctl kickstart -k system/%s",
+		"set -e; test ! -L %s; /usr/bin/install -d -o root -g wheel -m 0755 %s; /bin/rm -f %s; /usr/bin/install -o root -g wheel -m 0755 %s %s; actual=$(/usr/bin/shasum -a 256 %s); actual=${actual%%%% *}; test \"$actual\" = %s; /bin/mv -f %s %s; /usr/sbin/chown root:wheel %s; /bin/chmod 0755 %s; /bin/rm -f %s; /usr/bin/printf %%s %s > %s; /usr/sbin/chown root:wheel %s; /bin/chmod 0644 %s; /bin/mv -f %s %s; %s",
 		shellQuote(helperDir), shellQuote(helperDir), shellQuote(helperTemp),
 		shellQuote(s.daemonSourcePath), shellQuote(helperTemp), shellQuote(helperTemp), shellQuote(s.daemonSHA256),
 		shellQuote(helperTemp), shellQuote(req.BinaryPath), shellQuote(req.BinaryPath), shellQuote(req.BinaryPath),
 		shellQuote(plistTemp), shellQuote(plist), shellQuote(plistTemp), shellQuote(plistTemp), shellQuote(plistTemp),
-		shellQuote(plistTemp), shellQuote(darwinLaunchDaemonPath), shellQuote(req.Label), shellQuote(darwinLaunchDaemonPath),
-		shellQuote(req.Label), shellQuote(req.Label),
+		shellQuote(plistTemp), shellQuote(darwinLaunchDaemonPath), darwinReloadLaunchServiceScript(req.Label),
 	)
 	osa := fmt.Sprintf("do shell script %s with administrator privileges", appleScriptQuote(script))
 	res := s.runner.Run(nilContext(), RunRequest{Path: "osascript", Args: []string{"-e", osa}, Timeout: privilegedRunTimeout})

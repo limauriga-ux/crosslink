@@ -70,15 +70,18 @@ type OpenVPNConfig struct {
 // overwrite user routing policy. DomesticDirect adds bundled CN domain/IP
 // rule-sets after all explicit user/profile rules.
 type CoreConfig struct {
-	Profile            string `json:"profile"`
-	Rules              string `json:"rules"`
-	RuleSetDir         string `json:"rule_set_dir"`
-	StateFile          string `json:"state_file"`
-	DomesticDirect     bool   `json:"domestic_direct"`
-	PublicProxyEnabled bool   `json:"public_proxy_enabled"`
-	TUNEnabled         bool   `json:"tun_enabled"`
-	MixedPort          int    `json:"mixed_port"`
-	LogLevel           string `json:"log_level"`
+	Profile        string `json:"profile"`
+	Rules          string `json:"rules"`
+	RuleSetDir     string `json:"rule_set_dir"`
+	StateFile      string `json:"state_file"`
+	DomesticDirect bool   `json:"domestic_direct"`
+	// DomesticRuleAutoUpdate defaults to false: users may prefer manual
+	// refreshes; the Settings page also exposes an explicit manual update.
+	DomesticRuleAutoUpdate bool   `json:"domestic_rule_auto_update"`
+	PublicProxyEnabled     bool   `json:"public_proxy_enabled"`
+	TUNEnabled             bool   `json:"tun_enabled"`
+	MixedPort              int    `json:"mixed_port"`
+	LogLevel               string `json:"log_level"`
 }
 
 type TUNConfig struct {

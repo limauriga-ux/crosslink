@@ -36,6 +36,28 @@ var (
 // files. Existing resolver files not owned by CrossLink are never replaced,
 // except for an identical legacy file created by an older CrossLink build.
 func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
+	_, err := SyncManagedSplitDNSWithResult(policies)
+	return err
+}
+
+// FlushDNSCache clears the macOS resolver/mDNS cache so a negative answer
+// cached while a tunnel was down cannot outlive the reconnect.
+func FlushDNSCache() error {
+	splitDNSMu.Lock()
+	defer splitDNSMu.Unlock()
+	if err := flushSplitDNSCache(); err != nil {
+		splitDNSFlushPending = true
+		return err
+	}
+	splitDNSFlushPending = false
+	return nil
+}
+
+// SyncManagedSplitDNSWithResult reports whether resolver files changed or a
+// pending flush completed. The daemon uses this to avoid a duplicate cache
+// flush when files already changed, while still flushing on reconnect when a
+// resolver policy becomes active without changing any file.
+func SyncManagedSplitDNSWithResult(policies map[string][]netip.Addr) (bool, error) {
 	splitDNSMu.Lock()
 	defer splitDNSMu.Unlock()
 	desired := make(map[string][]byte, len(policies))
@@ -56,18 +78,18 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 	}
 
 	if err := os.MkdirAll(splitDNSResolverDir, 0o755); err != nil {
-		return fmt.Errorf("create split DNS resolver directory: %w", err)
+		return false, fmt.Errorf("create split DNS resolver directory: %w", err)
 	}
 	dirInfo, err := os.Lstat(splitDNSResolverDir)
 	if err != nil {
-		return fmt.Errorf("inspect split DNS resolver directory: %w", err)
+		return false, fmt.Errorf("inspect split DNS resolver directory: %w", err)
 	}
 	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return fmt.Errorf("split DNS resolver path is not a real directory")
+		return false, fmt.Errorf("split DNS resolver path is not a real directory")
 	}
 	entries, err := os.ReadDir(splitDNSResolverDir)
 	if err != nil {
-		return fmt.Errorf("read split DNS resolver directory: %w", err)
+		return false, fmt.Errorf("read split DNS resolver directory: %w", err)
 	}
 
 	existing := make(map[string][]byte, len(entries))
@@ -80,17 +102,17 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 		path := filepath.Join(splitDNSResolverDir, name)
 		info, err := os.Lstat(path)
 		if err != nil {
-			return fmt.Errorf("inspect split DNS resolver %q: %w", name, err)
+			return false, fmt.Errorf("inspect split DNS resolver %q: %w", name, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			if _, wanted := desired[name]; wanted {
-				return fmt.Errorf("split DNS resolver %q is a symbolic link", name)
+				return false, fmt.Errorf("split DNS resolver %q is a symbolic link", name)
 			}
 			continue
 		}
 		content, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("read split DNS resolver %q: %w", name, err)
+			return false, fmt.Errorf("read split DNS resolver %q: %w", name, err)
 		}
 		existing[name] = content
 		owned[name] = bytes.HasPrefix(content, []byte(splitDNSMarker))
@@ -98,7 +120,7 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 
 	for domain, content := range desired {
 		if current, exists := existing[domain]; exists && !owned[domain] && !legacyResolverEquivalent(current, content) {
-			return fmt.Errorf("split DNS resolver %q exists and is not managed by CrossLink", domain)
+			return false, fmt.Errorf("split DNS resolver %q exists and is not managed by CrossLink", domain)
 		}
 	}
 
@@ -108,7 +130,7 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 			continue
 		}
 		if err := writeResolverAtomic(filepath.Join(splitDNSResolverDir, domain), content); err != nil {
-			return err
+			return false, err
 		}
 		changed = true
 	}
@@ -120,7 +142,7 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 			continue
 		}
 		if err := os.Remove(filepath.Join(splitDNSResolverDir, domain)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove stale split DNS resolver %q: %w", domain, err)
+			return false, fmt.Errorf("remove stale split DNS resolver %q: %w", domain, err)
 		}
 		changed = true
 	}
@@ -129,11 +151,12 @@ func SyncManagedSplitDNS(policies map[string][]netip.Addr) error {
 	}
 	if splitDNSFlushPending {
 		if err := flushSplitDNSCache(); err != nil {
-			return fmt.Errorf("flush macOS DNS cache: %w", err)
+			return false, fmt.Errorf("flush macOS DNS cache: %w", err)
 		}
 		splitDNSFlushPending = false
+		return true, nil
 	}
-	return nil
+	return changed, nil
 }
 
 func normalizeResolverDomain(raw string) (string, error) {

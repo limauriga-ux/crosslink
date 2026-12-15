@@ -24,6 +24,7 @@ func TestLiveOfficialDomesticRuleUpdate(t *testing.T) {
 	cfg.Core.TUNEnabled = false
 	cfg.Core.MixedPort = 0
 	cfg.Core.LogLevel = "error"
+	cfg.Core.DomesticRuleAutoUpdate = true
 	if localProxy := os.Getenv("CROSSLINK_TEST_RULES_PROXY_PORT"); localProxy != "" {
 		var port int
 		if _, err := fmt.Sscan(localProxy, &port); err != nil || port < 1 || port > 65535 {

@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -99,12 +101,66 @@ func TestStartLaunchServiceReinstallsStaleDefinition(t *testing.T) {
 	for _, want := range []string{
 		"administrator privileges",
 		"launchctl bootstrap system '" + darwinLaunchDaemonPath + "'",
-		"launchctl kickstart -k system/'" + darwinServiceLabel + "'",
+		"launchctl kickstart -k 'system/" + darwinServiceLabel + "'",
 		privileged,
 	} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("start args missing %q:\n%s", want, args)
 		}
+	}
+}
+
+// Reproduce the update failure mode with a fake launchctl: bootout is
+// asynchronous (print stays successful briefly) and the first bootstrap after
+// bootout returns EIO. The reload helper must wait and retry, then verify the
+// job is loaded, instead of exiting after bootout.
+func TestDarwinReloadScriptRetriesBootstrapAfterBootout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	bin := t.TempDir()
+	state := t.TempDir()
+	fake := `#!/bin/sh
+state="` + state + `"
+echo "$@" >> "$state/calls"
+case "$1" in
+print)
+  test -f "$state/loaded" && exit 0 || exit 1
+  ;;
+bootout)
+  exit 0
+  ;;
+bootstrap)
+  n=0
+  [ -f "$state/attempts" ] && n=$(cat "$state/attempts")
+  n=$((n + 1))
+  echo "$n" > "$state/attempts"
+  if [ "$n" -lt 2 ]; then exit 5; fi
+  touch "$state/loaded"
+  exit 0
+  ;;
+enable|kickstart)
+  exit 0
+  ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "launchctl"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "set -e; launchctl bootout system/test >/dev/null 2>&1 || true; sleep 0.05; " + darwinReloadLaunchServiceScript(darwinServiceLabel)
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("reload script failed: %v\n%s", err, out)
+	}
+	attempts, err := os.ReadFile(filepath.Join(state, "attempts"))
+	if err != nil || strings.TrimSpace(string(attempts)) != "2" {
+		t.Fatalf("bootstrap attempts = %q, err = %v", attempts, err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(state, "calls"))
+	if !strings.Contains(string(calls), "kickstart -k system/"+darwinServiceLabel) {
+		t.Fatalf("kickstart not called:\n%s", calls)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,7 +43,19 @@ var authorizedGIDFlag = flag.Int("user-gid", -1, "desktop user GID authorized fo
 var rootOnlyFlag = flag.Bool("root-only", false, "run as a root-owned system daemon without a desktop user")
 var cleanupRoutesAndDNS = cleanupPersistedRoutes
 var activeConnection connectionSupervisor
-var syncManagedSplitDNS = netroute.SyncManagedSplitDNS
+var syncManagedSplitDNS = netroute.SyncManagedSplitDNSWithResult
+var flushManagedDNSCache = netroute.FlushDNSCache
+
+// splitDNSReconcileState serializes policy reads and resolver file updates so
+// a status poll computed during a disconnect cannot overwrite the resolver set
+// installed after a reconnect. It also forces a cache flush when a tunnel
+// becomes active while the resolver files themselves did not change.
+var splitDNSReconcileState struct {
+	mu          sync.Mutex
+	active      bool
+	signature   string
+	connectedAt int64
+}
 
 // reconnectMetrics counts auto-reconnect activity for the daemon's lifetime, so
 // "how often is this flapping?" is answerable over IPC instead of only by
@@ -387,13 +400,6 @@ func runWithContext(ctx context.Context) error {
 		// here so the callback never blocks the publisher.
 		go reconcileEnterpriseSplitDNS(vpnMgr)
 	})
-	// Sweep before anything can connect: a daemon that died mid-session leaves
-	// CrossLink-owned /etc/resolver files pointing at a corporate DNS that is no
-	// longer reachable. Cleaning up at startup bounds that window to a crash.
-	if err := syncManagedSplitDNS(nil); err != nil {
-		log.Printf("[dns] startup split DNS sweep: %v", err)
-	}
-
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sockPath := paths.Socket
@@ -528,22 +534,60 @@ func (s *daemonConfigState) Store(cfg *config.Config) {
 }
 
 func reconcileEnterpriseSplitDNS(vm *vpnpkg.Manager) {
+	splitDNSReconcileState.mu.Lock()
+	defer splitDNSReconcileState.mu.Unlock()
 	policies := make(map[string][]netip.Addr)
-	if domains, servers, active := vm.CorporateDNSPolicy(); active {
+	active := false
+	addPolicy := func(domains []string, servers []netip.Addr, enabled bool) {
+		if !enabled || len(domains) == 0 || len(servers) == 0 {
+			return
+		}
+		active = true
 		mergeEnterpriseSplitDNSPolicy(policies, domains, servers)
 	}
+	addPolicy(vm.CorporateDNSPolicy())
 	// The user-imported OpenVPN Profile wins over server-pushed CorpLink
 	// suffixes. Explicit DIRECT rules are merged last below because they are
 	// the user's most specific local routing policy.
-	if domains, servers, active := vm.OpenVPNDNSPolicy(); active {
-		mergeEnterpriseSplitDNSPolicy(policies, domains, servers)
-	}
-	if domains, servers, active := vm.DirectDNSPolicy(); active {
-		mergeEnterpriseSplitDNSPolicy(policies, domains, servers)
-	}
-	if err := syncManagedSplitDNS(policies); err != nil {
+	addPolicy(vm.OpenVPNDNSPolicy())
+	addPolicy(vm.DirectDNSPolicy())
+	flushed, err := syncManagedSplitDNS(policies)
+	if err != nil {
 		log.Printf("[dns] reconcile enterprise split DNS: %v", err)
 	}
+	signature := splitDNSPolicySignature(policies)
+	connectedAt := vm.GetStatus().ConnectedAt
+	if err == nil && active && !flushed && (!splitDNSReconcileState.active ||
+		signature != splitDNSReconcileState.signature ||
+		connectedAt != splitDNSReconcileState.connectedAt) {
+		if flushErr := flushManagedDNSCache(); flushErr != nil {
+			log.Printf("[dns] flush after DNS policy activation: %v", flushErr)
+		}
+	}
+	splitDNSReconcileState.active = active
+	splitDNSReconcileState.signature = signature
+	splitDNSReconcileState.connectedAt = connectedAt
+}
+
+func splitDNSPolicySignature(policies map[string][]netip.Addr) string {
+	domains := make([]string, 0, len(policies))
+	for domain := range policies {
+		domains = append(domains, domain)
+	}
+	sort.Strings(domains)
+	var signature strings.Builder
+	for _, domain := range domains {
+		signature.WriteString(domain)
+		signature.WriteByte('=')
+		servers := append([]netip.Addr(nil), policies[domain]...)
+		sort.Slice(servers, func(i, j int) bool { return servers[i].Compare(servers[j]) < 0 })
+		for _, server := range servers {
+			signature.WriteString(server.String())
+			signature.WriteByte(',')
+		}
+		signature.WriteByte(';')
+	}
+	return signature.String()
 }
 
 func mergeEnterpriseSplitDNSPolicy(policies map[string][]netip.Addr, domains []string, servers []netip.Addr) {
@@ -852,6 +896,15 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 	case daemonipc.ActionSetFollowSplitRoutes:
 		vm.SetFollowSplitRoutes(true)
 		return daemonipc.Response{OK: true}
+
+	case daemonipc.ActionUpdateDomesticRules:
+		updateCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		statuses, updateErr := vm.UpdateDomesticRules(updateCtx)
+		cancel()
+		if updateErr != nil {
+			return daemonipc.Response{OK: false, Error: "update domestic rules: " + updateErr.Error(), Data: statuses}
+		}
+		return daemonipc.Response{OK: true, Data: statuses}
 
 	case daemonipc.ActionReloadConfig:
 		updated, err := config.LoadDaemonConfig(configState.configPath, *authorizedUIDFlag, *authorizedGIDFlag, *rootOnlyFlag)

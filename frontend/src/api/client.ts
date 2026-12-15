@@ -69,6 +69,9 @@ export const api = {
   reloadConfig(): Promise<CommandResult> {
     return call('ReloadConfig')
   },
+  updateDomesticRules(): Promise<CommandResult> {
+    return call('UpdateDomesticRules')
+  },
 	getProxyProfile(): Promise<ProxyProfileResult> {
 		return call('GetProxyProfile')
 	},

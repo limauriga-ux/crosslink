@@ -114,6 +114,22 @@ func TestSyncManagedSplitDNSSweepsAllOwnedFilesForEmptyPolicy(t *testing.T) {
 	}
 }
 
+func TestSyncManagedSplitDNSReportsChangesAndFlushDNSCache(t *testing.T) {
+	_, flushes := useSplitDNSTestDir(t)
+	policy := map[string][]netip.Addr{"corp.example": {netip.MustParseAddr("10.0.0.53")}}
+	changed, err := SyncManagedSplitDNSWithResult(policy)
+	if err != nil || !changed || *flushes != 1 {
+		t.Fatalf("first sync: changed=%v flushes=%d err=%v", changed, *flushes, err)
+	}
+	changed, err = SyncManagedSplitDNSWithResult(policy)
+	if err != nil || changed || *flushes != 1 {
+		t.Fatalf("unchanged sync: changed=%v flushes=%d err=%v", changed, *flushes, err)
+	}
+	if err := FlushDNSCache(); err != nil || *flushes != 2 {
+		t.Fatalf("explicit flush: flushes=%d err=%v", *flushes, err)
+	}
+}
+
 func TestSyncManagedSplitDNSRetriesFailedCacheFlush(t *testing.T) {
 	useSplitDNSTestDir(t)
 	attempts := 0

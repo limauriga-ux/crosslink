@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,6 +157,26 @@ func TestDomesticUpdateHotReloadsLiveRouter(t *testing.T) {
 	}
 }
 
+func TestReloadingAutoUpdatePreferenceKeepsCoreRunning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".crosslink", "test")
+	cfg := adversarialCoreConfig(dir, "", "")
+	m := startAdversarialCore(t, cfg)
+	instance := m.instance
+	next := *cfg
+	next.Core.DomesticRuleAutoUpdate = true
+	if err := m.Reload(&next); err != nil {
+		t.Fatal(err)
+	}
+	if m.instance != instance {
+		t.Fatal("toggling domestic auto-update restarted the sing-box core")
+	}
+	if !m.cfg.Core.DomesticRuleAutoUpdate || m.domesticUpdates == nil {
+		t.Fatal("auto-update preference did not reach the live updater")
+	}
+}
+
 // Do not even resolve the update host through a group that could switch into
 // a corporate tunnel while the core is running. The bundled policy stays live.
 func TestDomesticUpdateRefusesMixedEnterpriseGroup(t *testing.T) {
@@ -185,6 +206,58 @@ func TestDomesticUpdateRefusesMixedEnterpriseGroup(t *testing.T) {
 	if !set.Match(&meta) {
 		t.Fatal("offline fallback lost bundled domestic policy")
 	}
+}
+
+func TestDomesticUpdatesAreOptInAndManuallyRefreshable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := domesticRuleSetTestConfig(t, filepath.Join(home, ".crosslink", "rulesets"))
+	if _, err := ensureDomesticRuleSets(cfg); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openDomesticDirectory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var attempts atomic.Int32
+	client := &http.Client{Transport: ruleRoundTrip(func(req *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		for _, item := range domesticRuleSetFiles {
+			if req.URL.String() == ruleSource(item) {
+				b, _ := bundledDomesticRuleSets.ReadFile(item.source)
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(b))}, nil
+			}
+		}
+		return nil, io.EOF
+	})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	u := &domesticUpdates{
+		status:   make([]daemonipc.RuleUpdateStatus, 2),
+		requests: make(chan ruleUpdateRequest),
+		autoCh:   make(chan bool, 1),
+		auto:     false,
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); u.run(ctx, root, client, u.restore(root)) }()
+	time.Sleep(150 * time.Millisecond)
+	if got := attempts.Load(); got != 0 {
+		t.Fatalf("auto-update off still fetched %d times", got)
+	}
+	if err := u.requestUpdate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("manual update fetched %d times, want 2", got)
+	}
+	for _, status := range u.snapshot() {
+		if status.LastSuccess == 0 || status.Error != "" {
+			t.Fatalf("manual update status = %+v", status)
+		}
+	}
+	cancel()
+	<-done
 }
 
 func TestDomesticUpdatesResumeWithoutFetchingFreshFiles(t *testing.T) {
@@ -219,7 +292,7 @@ func TestDomesticUpdatesResumeWithoutFetchingFreshFiles(t *testing.T) {
 		}
 		<-attempt
 	}
-	u := &domesticUpdates{status: make([]daemonipc.RuleUpdateStatus, 2)}
+	u := &domesticUpdates{status: make([]daemonipc.RuleUpdateStatus, 2), auto: true}
 	done := make(chan struct{})
 	go func() { defer close(done); u.run(ctx, root, client, u.restore(root)) }()
 	deadline := time.After(3 * time.Second)

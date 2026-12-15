@@ -1077,6 +1077,12 @@ func (s *Service) SetFollowSplitRoutes(v bool) CommandResult {
 	return socketResult(resp, err)
 }
 
+// UpdateDomesticRules asks the daemon to refresh the two CN rule sets now.
+func (s *Service) UpdateDomesticRules() CommandResult {
+	resp, err := s.sendCmd(daemonipc.Cmd{Action: daemonipc.ActionUpdateDomesticRules})
+	return socketResult(resp, err)
+}
+
 // ReloadConfig asks the daemon to reload the saved config and apply supported
 // runtime changes.
 func (s *Service) ReloadConfig() CommandResult {

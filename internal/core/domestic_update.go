@@ -139,11 +139,19 @@ func validateDomesticRule(ctx context.Context, item bundledRuleSet, b []byte) er
 // The updater owns one core generation. Closing waits for cancellation before
 // a replacement generation can write to the same files. sing-box watches the
 // two paths and applies valid files without restarting TUN or either VPN.
+type ruleUpdateRequest struct {
+	ctx  context.Context
+	done chan error
+}
+
 type domesticUpdates struct {
-	mu     sync.RWMutex
-	status []daemonipc.RuleUpdateStatus
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu       sync.RWMutex
+	status   []daemonipc.RuleUpdateStatus
+	cancel   context.CancelFunc
+	done     chan struct{}
+	requests chan ruleUpdateRequest
+	autoCh   chan bool
+	auto     bool
 }
 
 func (u *domesticUpdates) snapshot() []daemonipc.RuleUpdateStatus {
@@ -154,7 +162,53 @@ func (u *domesticUpdates) snapshot() []daemonipc.RuleUpdateStatus {
 	defer u.mu.RUnlock()
 	return append([]daemonipc.RuleUpdateStatus(nil), u.status...)
 }
-func (u *domesticUpdates) close() { u.cancel(); <-u.done }
+
+// setAuto switches scheduled checks on or off without rebuilding the core.
+func (u *domesticUpdates) setAuto(value bool) {
+	if u == nil || u.autoCh == nil {
+		return
+	}
+	select {
+	case u.autoCh <- value:
+	default:
+		select {
+		case <-u.autoCh:
+		default:
+		}
+		u.autoCh <- value
+	}
+}
+
+func (u *domesticUpdates) close() {
+	if u.cancel != nil {
+		u.cancel()
+	}
+	<-u.done
+}
+
+// requestUpdate asks the live core generation to refresh both rule sets now.
+// It works even when scheduled auto-update is disabled.
+func (u *domesticUpdates) requestUpdate(ctx context.Context) error {
+	if u == nil {
+		return errors.New("domestic rule updates are unavailable")
+	}
+	done := make(chan error, 1)
+	select {
+	case u.requests <- ruleUpdateRequest{ctx: ctx, done: done}:
+	case <-u.done:
+		return errors.New("domestic rule updates are stopped")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-u.done:
+		return errors.New("domestic rule updates are stopped")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // A selector or a chained proxy may itself reference an enterprise endpoint.
 // Validate all of its possible members, not just today's selected leaf: the
@@ -189,7 +243,7 @@ func publicRuleEgress(manager adapter.OutboundManager, tag string, checked map[s
 
 func startDomesticUpdates(parent context.Context, cfg *appconfig.Config, final string, egresses []string) *domesticUpdates {
 	ctx, cancel := context.WithCancel(parent)
-	u := &domesticUpdates{cancel: cancel, done: make(chan struct{}), status: make([]daemonipc.RuleUpdateStatus, len(domesticRuleSetFiles))}
+	u := &domesticUpdates{cancel: cancel, done: make(chan struct{}), requests: make(chan ruleUpdateRequest), autoCh: make(chan bool, 1), auto: cfg.Core.DomesticRuleAutoUpdate, status: make([]daemonipc.RuleUpdateStatus, len(domesticRuleSetFiles))}
 	for i, item := range domesticRuleSetFiles {
 		u.status[i].Name = item.name
 	}
@@ -256,43 +310,101 @@ func (u *domesticUpdates) restore(root *os.Root) []ruleReceipt {
 func (u *domesticUpdates) run(ctx context.Context, root *os.Root, client *http.Client, receipts []ruleReceipt) {
 	due := make([]time.Time, len(receipts))
 	now := time.Now()
+	auto := u.auto
 	for i, r := range receipts {
 		if r.Checked > 0 && r.Checked <= now.Unix() {
 			due[i] = time.Unix(r.Checked, 0).Add(ruleInterval)
 		}
 	}
 	for ctx.Err() == nil {
-		var next time.Time
-		for i, item := range domesticRuleSetFiles {
-			if !time.Now().Before(due[i]) {
-				r, err := updateDomesticRule(ctx, root, item, client, receipts[i])
-				if ctx.Err() != nil {
-					return
+		var timer *time.Timer
+		if auto {
+			for i, item := range domesticRuleSetFiles {
+				if !time.Now().Before(due[i]) {
+					r, err := updateDomesticRule(ctx, root, item, client, receipts[i])
+					if ctx.Err() != nil {
+						return
+					}
+					u.mu.Lock()
+					if err == nil {
+						receipts[i] = r
+						u.status[i].LastSuccess = r.Checked
+						u.status[i].Error = ""
+						due[i] = time.Unix(r.Checked, 0).Add(ruleInterval)
+					} else {
+						u.status[i].Error = err.Error()
+						due[i] = time.Now().Add(time.Hour)
+					}
+					u.mu.Unlock()
 				}
-				u.mu.Lock()
-				if err == nil {
-					receipts[i] = r
-					u.status[i].LastSuccess = r.Checked
-					u.status[i].Error = ""
-					due[i] = time.Unix(r.Checked, 0).Add(ruleInterval)
-				} else {
-					u.status[i].Error = err.Error()
-					due[i] = time.Now().Add(time.Hour)
-				}
-				u.mu.Unlock()
-			}
-			if next.IsZero() || due[i].Before(next) {
-				next = due[i]
 			}
 		}
-		timer := time.NewTimer(time.Until(next))
+		var timerC <-chan time.Time
+		if auto {
+			var next time.Time
+			for _, at := range due {
+				if next.IsZero() || at.Before(next) {
+					next = at
+				}
+			}
+			if !next.IsZero() {
+				timer = time.NewTimer(max(time.Until(next), 0))
+				timerC = timer.C
+			}
+		}
 		select {
+		case value := <-u.autoCh:
+			auto = value
+			if timer != nil {
+				timer.Stop()
+			}
+		case req := <-u.requests:
+			if timer != nil {
+				timer.Stop()
+			}
+			req.done <- u.updateAll(req.ctx, root, client, receipts, due)
+		case <-timerC:
 		case <-ctx.Done():
-			timer.Stop()
+			if timer != nil {
+				timer.Stop()
+			}
 			return
-		case <-timer.C:
 		}
 	}
+}
+
+// updateAll fetches both feeds concurrently so a manual update stays well
+// inside the IPC deadline even when one source is slow.
+func (u *domesticUpdates) updateAll(ctx context.Context, root *os.Root, client *http.Client, receipts []ruleReceipt, due []time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make([]error, len(domesticRuleSetFiles))
+	for i, item := range domesticRuleSetFiles {
+		wg.Add(1)
+		go func(index int, item bundledRuleSet) {
+			defer wg.Done()
+			r, err := updateDomesticRule(ctx, root, item, client, receipts[index])
+			if ctx.Err() != nil && err != nil {
+				errs[index] = err
+				return
+			}
+			u.mu.Lock()
+			if err == nil {
+				receipts[index] = r
+				u.status[index].LastSuccess = r.Checked
+				u.status[index].Error = ""
+				due[index] = time.Unix(r.Checked, 0).Add(ruleInterval)
+			} else {
+				errs[index] = err
+				u.status[index].Error = err.Error()
+				due[index] = time.Now().Add(time.Hour)
+			}
+			u.mu.Unlock()
+		}(i, item)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 func updateDomesticRule(ctx context.Context, root *os.Root, item bundledRuleSet, client *http.Client, old ruleReceipt) (ruleReceipt, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ruleSource(item), nil)

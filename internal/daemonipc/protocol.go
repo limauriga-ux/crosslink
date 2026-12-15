@@ -209,6 +209,7 @@ const (
 	ActionSetFollowSplitRoutes     = "set_follow_split_routes"
 	ActionShutdown                 = "shutdown"
 	ActionReloadConfig             = "reload_config"
+	ActionUpdateDomesticRules      = "update_domestic_rules"
 	ActionOpenVPNConnect           = "openvpn_connect"
 	ActionOpenVPNDisconnect        = "openvpn_disconnect"
 	ActionOpenVPNStatus            = "openvpn_status"

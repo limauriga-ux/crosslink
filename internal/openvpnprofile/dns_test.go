@@ -2,10 +2,10 @@ package openvpnprofile
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,54 +13,78 @@ import (
 
 	mdns "github.com/miekg/dns"
 	M "github.com/sagernet/sing/common/metadata"
-	N "github.com/sagernet/sing/common/network"
 )
 
 type staticDNSTestDialer struct {
 	mu           sync.Mutex
-	networks     []string
 	destinations []M.Socksaddr
 	fail         error
 	stall        bool
 }
 
-func (d *staticDNSTestDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+func (d *staticDNSTestDialer) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
+	return nil, errors.New("connected UDP must not be used")
+}
+
+func (d *staticDNSTestDialer) ListenPacket(_ context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	d.mu.Lock()
-	d.networks = append(d.networks, network)
 	d.destinations = append(d.destinations, destination)
 	d.mu.Unlock()
 	if d.fail != nil {
 		return nil, d.fail
 	}
-	client, server := net.Pipe()
-	if d.stall {
-		go func() {
-			<-ctx.Done()
-			server.Close()
-		}()
-		return client, nil
-	}
-	go serveStaticDNSTestConn(server)
-	return client, nil
+	return newStaticDNSTestPacketConn(d.stall), nil
 }
 
-func (d *staticDNSTestDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
-	return nil, errors.New("not implemented")
+type staticDNSTestPacketConn struct {
+	stall     bool
+	responses chan []byte
+	closed    chan struct{}
+	closeOnce sync.Once
+	access    sync.Mutex
+	deadline  time.Time
 }
 
-func serveStaticDNSTestConn(conn net.Conn) {
-	defer conn.Close()
-	var length uint16
-	if err := binary.Read(conn, binary.BigEndian, &length); err != nil {
-		return
+func newStaticDNSTestPacketConn(stall bool) *staticDNSTestPacketConn {
+	return &staticDNSTestPacketConn{
+		stall:     stall,
+		responses: make(chan []byte, 1),
+		closed:    make(chan struct{}),
 	}
-	packet := make([]byte, int(length))
-	if err := binary.Read(conn, binary.BigEndian, &packet); err != nil {
-		return
+}
+
+func (c *staticDNSTestPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
+	c.access.Lock()
+	deadline := c.deadline
+	c.access.Unlock()
+	var timeout <-chan time.Time
+	if !deadline.IsZero() {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return 0, nil, os.ErrDeadlineExceeded
+		}
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	select {
+	case response := <-c.responses:
+		n := copy(buffer, response)
+		return n, &net.UDPAddr{IP: net.IPv4(10, 140, 1, 88), Port: 53}, nil
+	case <-c.closed:
+		return 0, nil, net.ErrClosed
+	case <-timeout:
+		return 0, nil, os.ErrDeadlineExceeded
+	}
+}
+
+func (c *staticDNSTestPacketConn) WriteTo(buffer []byte, _ net.Addr) (int, error) {
+	if c.stall {
+		return len(buffer), nil
 	}
 	var query mdns.Msg
-	if err := query.Unpack(packet); err != nil {
-		return
+	if err := query.Unpack(buffer); err != nil {
+		return 0, err
 	}
 	response := new(mdns.Msg)
 	response.SetReply(&query)
@@ -70,11 +94,34 @@ func serveStaticDNSTestConn(conn net.Conn) {
 	}}
 	encoded, err := response.Pack()
 	if err != nil {
-		return
+		return 0, err
 	}
-	_ = binary.Write(conn, binary.BigEndian, uint16(len(encoded)))
-	_, _ = conn.Write(encoded)
+	select {
+	case c.responses <- encoded:
+	default:
+	}
+	return len(buffer), nil
 }
+
+func (c *staticDNSTestPacketConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *staticDNSTestPacketConn) LocalAddr() net.Addr { return &net.UDPAddr{} }
+
+func (c *staticDNSTestPacketConn) SetDeadline(deadline time.Time) error {
+	return c.SetReadDeadline(deadline)
+}
+
+func (c *staticDNSTestPacketConn) SetReadDeadline(deadline time.Time) error {
+	c.access.Lock()
+	c.deadline = deadline
+	c.access.Unlock()
+	return nil
+}
+
+func (c *staticDNSTestPacketConn) SetWriteDeadline(time.Time) error { return nil }
 
 func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 	raw, err := newStaticDNSTransport(context.Background(), nil, StaticDNSTag, StaticDNSOptions{
@@ -124,11 +171,8 @@ func TestStaticDNSTransportUsesVPNDialerUDPPort53(t *testing.T) {
 	}
 	dialer.mu.Lock()
 	defer dialer.mu.Unlock()
-	if len(dialer.networks) != 1 || dialer.networks[0] != N.NetworkUDP {
-		t.Fatalf("dial networks = %#v", dialer.networks)
-	}
 	if len(dialer.destinations) != 1 || dialer.destinations[0].Addr != netip.MustParseAddr("10.140.1.88") || dialer.destinations[0].Port != 53 {
-		t.Fatalf("dial destinations = %#v", dialer.destinations)
+		t.Fatalf("packet destinations = %#v", dialer.destinations)
 	}
 }
 

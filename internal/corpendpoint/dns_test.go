@@ -132,6 +132,18 @@ func TestCorporateDNSFallbackNeverLeaksOrUsesPublicDNS(t *testing.T) {
 	}
 }
 
+func TestCorporateDNSFallbackRejectsUnclaimedSuffix(t *testing.T) {
+	query := new(mdns.Msg)
+	query.SetQuestion("i-ai-gw.stepx.com.", mdns.TypeA)
+	runtime := NewRuntime()
+	runtime.SetCorporateDomainScope(nil, []string{"corp.example"})
+	runtime.UpdateRoutes(nil, []string{"stepx.com"}, []netip.Addr{netip.MustParseAddr("10.142.5.20")}, false)
+	transport := &DNSTransport{runtime: runtime}
+	if _, err := transport.ExchangeCorporateFallback(context.Background(), query); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unclaimed fallback error = %v, want unavailable", err)
+	}
+}
+
 func TestCorporateDNSMuxDeclaresProxyDoHDependencies(t *testing.T) {
 	transport := &DNSTransport{publicTags: []string{"doh-a", "doh-b"}}
 	dependencies := transport.Dependencies()

@@ -138,12 +138,12 @@ func (t *StaticDNSTransport) exchangeStaticServers(ctx context.Context, message 
 	var lastErr error
 	for _, server := range t.servers {
 		destination := M.SocksaddrFrom(server, 53)
-		conn, err := t.dialer.DialContext(ctx, N.NetworkUDP, destination)
+		conn, err := t.dialer.ListenPacket(ctx, destination)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		response, _, exchangeErr := exchangeStaticDNS(ctx, conn, message)
+		response, _, exchangeErr := exchangeStaticDNS(ctx, conn, destination, message)
 		if exchangeErr == nil {
 			return response, nil
 		}
@@ -235,8 +235,44 @@ func (t *StaticDNSTransport) ExchangeAsync(ctx context.Context, message *mdns.Ms
 	}()
 }
 
-func exchangeStaticDNS(ctx context.Context, conn net.Conn, message *mdns.Msg) (*mdns.Msg, time.Duration, error) {
+func exchangeStaticDNS(ctx context.Context, conn net.PacketConn, destination M.Socksaddr, message *mdns.Msg) (*mdns.Msg, time.Duration, error) {
 	defer conn.Close()
-	client := &mdns.Client{Net: "udp"}
-	return client.ExchangeWithConnContext(ctx, message, &mdns.Conn{Conn: conn})
+	started := time.Now()
+	deadline := started.Add(2 * time.Second)
+	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
+		deadline = contextDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, time.Since(started), err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer stop()
+	encoded, err := message.Pack()
+	if err != nil {
+		return nil, time.Since(started), err
+	}
+	if _, err := conn.WriteTo(encoded, destination.UDPAddr()); err != nil {
+		return nil, time.Since(started), err
+	}
+	buffer := make([]byte, 65535)
+	for {
+		n, _, readErr := conn.ReadFrom(buffer)
+		if readErr != nil {
+			return nil, time.Since(started), readErr
+		}
+		response := new(mdns.Msg)
+		if unpackErr := response.Unpack(buffer[:n]); unpackErr != nil {
+			continue
+		}
+		if !response.Response || response.Id != message.Id || len(response.Question) != 1 {
+			continue
+		}
+		if !strings.EqualFold(response.Question[0].Name, message.Question[0].Name) ||
+			response.Question[0].Qtype != message.Question[0].Qtype {
+			continue
+		}
+		return response, time.Since(started), nil
+	}
 }

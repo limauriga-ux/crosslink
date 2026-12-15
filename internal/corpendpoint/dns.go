@@ -126,7 +126,7 @@ func (t *DNSTransport) ExchangeCorporateFallback(ctx context.Context, message *m
 	if len(message.Question) != 1 {
 		return nil, fmt.Errorf("corporate DNS fallback requires exactly one question")
 	}
-	if len(t.runtime.DNSServers()) == 0 {
+	if t.runtime == nil || !t.runtime.matchCorporateClaim(message.Question[0].Name) || len(t.runtime.DNSServers()) == 0 {
 		return nil, ErrUnavailable
 	}
 	return t.exchangeCorporate(ctx, message)

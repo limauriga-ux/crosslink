@@ -585,6 +585,13 @@ func (r *Runtime) MatchCorporateDomain(domain string) bool {
 	if r.openVPNClaimsDomain(domain) {
 		return false
 	}
+	return r.matchCorporateClaim(domain)
+}
+
+// matchCorporateClaim reports whether CorpLink itself claims a name, ignoring
+// OpenVPN's higher-precedence ownership. The OpenVPN static-DNS fallback uses
+// this to avoid querying CorpLink DNS for names CorpLink never claimed.
+func (r *Runtime) matchCorporateClaim(domain string) bool {
 	if matchCorporateDomain(r.routes.Load(), domain) {
 		return true
 	}

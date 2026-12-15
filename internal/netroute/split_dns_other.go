@@ -11,3 +11,9 @@ func SyncManagedSplitDNS(map[string][]netip.Addr) error { return nil }
 func SyncManagedSplitDNSWithResult(map[string][]netip.Addr) (bool, error) { return false, nil }
 
 func FlushDNSCache() error { return nil }
+
+func ConfigureSystemDNSState(string) error { return nil }
+
+func ApplySystemDNS(string) error { return nil }
+
+func RestoreSystemDNS() error { return nil }

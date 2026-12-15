@@ -42,6 +42,20 @@ type openVPNRuntimeConfig struct {
 	password string
 }
 
+// TunDNSAddress returns the resolver address sing-box assigns to the TUN
+// interface (the next IPv4 address after the configured TUN address).
+func TunDNSAddress(raw string) (string, error) {
+	address, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil || !address.Is4() {
+		return "", fmt.Errorf("TUN address must be a valid IPv4 address")
+	}
+	next := address.Next()
+	if !next.IsValid() {
+		return "", fmt.Errorf("TUN address has no usable DNS address")
+	}
+	return next.String(), nil
+}
+
 func compileConfig(cfg *appconfig.Config) (compiledProfile, error) {
 	return compileConfigWithOpenVPN(cfg, nil)
 }
@@ -204,11 +218,17 @@ func compileConfigWithOpenVPN(cfg *appconfig.Config, openVPN *openVPNRuntimeConf
 
 	inbounds := make([]any, 0, 2)
 	if cfg.Core.TUNEnabled {
+		tunDNS, err := TunDNSAddress(cfg.TUN.IP)
+		if err != nil {
+			return compiledProfile{}, fmt.Errorf("compile TUN DNS: %w", err)
+		}
 		tunInbound := map[string]any{
 			"type":         "tun",
 			"tag":          tunInboundTag,
 			"address":      []string{fmt.Sprintf("%s/%d", cfg.TUN.IP, cfg.TUN.Mask)},
 			"mtu":          cfg.TUN.MTU,
+			"dns_mode":     "hijack",
+			"dns_address":  []string{tunDNS},
 			"auto_route":   true,
 			"strict_route": true,
 			"stack":        "mixed",

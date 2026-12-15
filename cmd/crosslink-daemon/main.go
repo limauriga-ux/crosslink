@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -362,6 +363,15 @@ func runWithContext(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := netroute.ConfigureSystemDNSState(filepath.Join(filepath.Dir(paths.ConfigPath), "system-dns.json")); err != nil {
+		return fmt.Errorf("configure system DNS state: %w", err)
+	}
+	// Recover a system DNS override left behind by a crashed predecessor before
+	// loading config or starting a new core, so even a broken config cannot
+	// leave the machine pointed at an unreachable TUN resolver.
+	if err := netroute.RestoreSystemDNS(); err != nil {
+		log.Printf("[dns] restore leftover system DNS: %v", err)
+	}
 	cfg, err := config.LoadDaemonConfig(paths.ConfigPath, *authorizedUIDFlag, *authorizedGIDFlag, *rootOnlyFlag)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -419,10 +429,11 @@ func runWithContext(ctx context.Context) error {
 	} else {
 		go func() {
 			defer close(recoveryDone)
-			recoverPublicCore(ctx, vpnMgr)
+			recoverPublicCore(ctx, vpnMgr, configState)
 		}()
 	}
 	reconcileEnterpriseSplitDNS(vpnMgr)
+	syncSystemDNS(vpnMgr, configState.Load())
 
 	shutdownCh := make(chan os.Signal, 2)
 	signal.Notify(shutdownCh, shutdownSigs...)
@@ -470,6 +481,9 @@ func runWithContext(ctx context.Context) error {
 				log.Printf("[main] disconnect during shutdown: %v", err)
 			}
 			reconcileEnterpriseSplitDNS(vpnMgr)
+			if err := netroute.RestoreSystemDNS(); err != nil {
+				log.Printf("[dns] restore system DNS during shutdown: %v", err)
+			}
 			enterStep(shutdownStepIPCWait)
 			sockSrv.Wait()
 		},
@@ -479,7 +493,7 @@ func runWithContext(ctx context.Context) error {
 	)
 }
 
-func recoverPublicCore(ctx context.Context, vm *vpnpkg.Manager) {
+func recoverPublicCore(ctx context.Context, vm *vpnpkg.Manager, configState *daemonConfigState) {
 	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil || vm.PublicProxyStatus().CoreRunning {
 			return
@@ -498,6 +512,7 @@ func recoverPublicCore(ctx context.Context, vm *vpnpkg.Manager) {
 			continue
 		}
 		log.Printf("[core] public core recovered independently of CorpLink")
+		syncSystemDNS(vm, configState.Load())
 		return
 	}
 }
@@ -567,6 +582,32 @@ func reconcileEnterpriseSplitDNS(vm *vpnpkg.Manager) {
 	splitDNSReconcileState.active = active
 	splitDNSReconcileState.signature = signature
 	splitDNSReconcileState.connectedAt = connectedAt
+}
+
+// syncSystemDNS keeps macOS system resolution inside the TUN while the TUN is
+// running, and restores the original service DNS as soon as it is not. This
+// prevents mDNSResponder from bypassing the TUN via the physical interface.
+func syncSystemDNS(vm *vpnpkg.Manager, cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	status := vm.PublicProxyStatus()
+	if !cfg.Core.TUNEnabled || !status.CoreRunning || !status.TUNEnabled {
+		if err := netroute.RestoreSystemDNS(); err != nil {
+			log.Printf("[dns] restore system DNS: %v", err)
+		}
+		return
+	}
+	address, err := vpnpkg.TunDNSAddress(cfg.TUN.IP)
+	if err != nil {
+		log.Printf("[dns] resolve TUN DNS address: %v", err)
+		return
+	}
+	if err := netroute.ApplySystemDNS(address); err != nil {
+		log.Printf("[dns] apply system DNS %s: %v", address, err)
+		return
+	}
+	log.Printf("[dns] system DNS points to TUN resolver %s", address)
 }
 
 func splitDNSPolicySignature(policies map[string][]netip.Addr) string {
@@ -918,6 +959,7 @@ func dispatchHandler(ctx context.Context, cmd daemonipc.Cmd, cl *corplink.Client
 		setupLogging(updated)
 		cm.Configure(updated.Corplink)
 		reconcileEnterpriseSplitDNS(vm)
+		syncSystemDNS(vm, updated)
 		return daemonipc.Response{OK: true}
 
 	case daemonipc.ActionConnect:

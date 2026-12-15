@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { BarChart3, Eye, EyeOff, Globe2, MapPin, RefreshCw, SlidersHorizontal } from '@lucide/vue'
+import { Activity, BarChart3, Eye, EyeOff, Globe2, MapPin, RefreshCw, SlidersHorizontal } from '@lucide/vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
 import { loadOpenVPNLogin, openOpenVPNWebAuth, openVPNWebAuthURL } from '../openvpnLogin'
@@ -86,7 +86,11 @@ async function loadPublicGroups() {
     publicGroupsRuntime.value = false
   }
 }
-onMounted(loadPublicGroups)
+onMounted(() => {
+  loadPublicGroups()
+  startTimers()
+  pollStats()
+})
 
 // Backoff countdown is driven by reconnect_backoff_to alone, NOT gated on
 // reconnecting: in State E the retry loop keeps refreshing backoff_to while
@@ -145,8 +149,8 @@ async function pollStats() {
     if (prevStatsAt > 0) {
       const dt = (now - prevStatsAt) / 1000
       if (dt > 0) {
-        const txBps = (s.tx_bytes - prevTx) / dt
-        const rxBps = (s.rx_bytes - prevRx) / dt
+        const txBps = Math.max(0, (s.tx_bytes - prevTx) / dt)
+        const rxBps = Math.max(0, (s.rx_bytes - prevRx) / dt)
         txRate.value = formatRate(txBps)
         rxRate.value = formatRate(rxBps)
         txHistory.value = [...txHistory.value.slice(-(RATE_HISTORY - 1)), txBps]
@@ -216,10 +220,7 @@ function stopReconnectTimer() {
   }
 }
 
-watch(() => store.vpnConnected, (v) => {
-  if (v) startTimers()
-  else stopTimers()
-}, { immediate: true })
+const trafficAvailable = computed(() => store.vpnDiagnostics?.core_running === true || store.vpnServing)
 
 // The menu-bar tray now embodies the "closing the window keeps the proxy
 // running" disclosure, so no toast is needed here; the detail card keeps a
@@ -620,7 +621,20 @@ const hiddenTiles = computed<CardID[]>(() => {
         <details v-if="publicProxyStatus.detail.length > 96" class="public-status-detail"><summary>{{ publicProxyStatus.detail.slice(0, 80) }}…（展开）</summary><div class="long-value">{{ publicProxyStatus.detail }}</div></details>
         <div v-else class="public-status-detail">{{ publicProxyStatus.detail }}</div>
         <details v-if="publicRouteSummary" class="route-details"><summary>{{ publicGroupsRuntime ? '实时路由' : '配置预览' }} · {{ publicGroups.length }} 组</summary><div class="public-route">{{ publicRouteSummary }}</div></details>
-        <details class="route-details"><summary>查看 TUN、DNS 和国内直连状态</summary>
+        <div class="proxy-body">
+          <div class="option-text">
+            <span class="option-title">{{ store.vpnMixedAddr || 'Mixed Port 未监听' }}</span>
+            <span class="option-desc">{{ store.vpnMixedAddr ? 'SOCKS5 + HTTP 显式代理入口' : 'daemon 或 sing-box 核心尚未运行' }}</span>
+          </div>
+          <n-button size="tiny" tertiary :disabled="!store.vpnMixedAddr" @click="copyProxyEnv">
+            {{ copied ? '已复制 ✓' : '复制环境变量' }}
+          </n-button>
+        </div>
+      </div>
+    </template>
+    <template #runtime>
+      <div class="card home-card runtime-card">
+        <div class="home-card-title"><Activity :size="15" /> 运行状态</div>
         <div class="public-kvs dns-kvs">
           <div><span>CrossLink TUN</span><strong>{{ store.vpnDiagnostics?.system_tun_interface ? `${store.vpnDiagnostics.system_tun_interface} 已运行` : '未运行' }}</strong></div>
           <div><span>默认出口</span><strong>{{ store.vpnDiagnostics?.public_selected || '—' }}</strong></div>
@@ -628,7 +642,6 @@ const hiddenTiles = computed<CardID[]>(() => {
           <div :class="{ protected: store.vpnDiagnostics?.dns_protected }"><span>公网 DNS</span><strong>{{ store.vpnDiagnostics?.dns_protected ? '代理 DoH 已保护' : store.vpnDiagnostics?.dns_mode === 'direct-doh' ? 'DoH 直连' : '状态未知' }}</strong></div>
           <div :class="{ protected: store.vpnDiagnostics?.domestic_direct }"><span>国内流量</span><strong>{{ store.vpnDiagnostics?.domestic_direct ? '域名 + IP 规则集直连' : '跟随 Profile' }}</strong></div>
         </div>
-        </details>
         <n-alert v-if="store.vpnDiagnostics?.dns_mode && !store.vpnDiagnostics?.dns_protected" class="tun-conflict-alert" type="warning" :show-icon="false">
           公网 DNS 尚未经代理：{{ store.vpnDiagnostics.dns_servers?.join('、') || 'DoH 未就绪' }}。只有默认代理出口与 CrossLink TUN 均生效时才会标记为已保护。
         </n-alert>
@@ -641,24 +654,19 @@ const hiddenTiles = computed<CardID[]>(() => {
         <n-alert v-else-if="store.vpnDiagnostics?.external_tuns?.length" class="tun-conflict-alert" type="warning" :show-icon="false">
           检测到其他 IPv4 VPN TUN：{{ store.vpnDiagnostics.external_tuns.join('、') }}，但暂未观察到可确认的分流路由或公网冲突。utun 序号本身不代表优先级；请检查该 VPN 的路由与 DNS 模式。
         </n-alert>
-        <div class="proxy-body">
-          <div class="option-text">
-            <span class="option-title">{{ store.vpnMixedAddr || 'Mixed Port 未监听' }}</span>
-            <span class="option-desc">{{ store.vpnMixedAddr ? 'SOCKS5 + HTTP 显式代理入口' : 'daemon 或 sing-box 核心尚未运行' }}</span>
-          </div>
-          <n-button size="tiny" tertiary :disabled="!store.vpnMixedAddr" @click="copyProxyEnv">
-            {{ copied ? '已复制 ✓' : '复制环境变量' }}
+      </div>
+    </template>
+    <template #egress>
+      <div class="card home-card egress-card">
+        <div class="home-card-title"><MapPin :size="15" /> 出口 IP 与链路</div>
+        <div class="ipinfo-head">
+          <span class="ipinfo-title">系统实际出口 · 企业域分流</span>
+          <n-button size="tiny" quaternary circle :loading="ipInfoLoading" :disabled="!store.vpnMixedAddr" @click="refreshIPInfo">
+            <template #icon><RefreshCw :size="12" /></template>
           </n-button>
         </div>
-
-        <details v-if="store.vpnMixedAddr" class="ipinfo">
-          <summary>查看出口 IP 与链路对比</summary>
-          <div class="ipinfo-head">
-            <span class="ipinfo-title"><MapPin :size="13" /> 系统实际出口 · 企业域分流</span>
-            <n-button size="tiny" quaternary circle :loading="ipInfoLoading" @click="refreshIPInfo">
-              <template #icon><RefreshCw :size="12" /></template>
-            </n-button>
-          </div>
+        <div v-if="!store.vpnMixedAddr" class="ipinfo-hint">Mixed Port 未监听，核心启动后可查询出口</div>
+        <template v-else>
           <div v-if="ipInfoLoading && !ipInfo" class="ipinfo-hint">查询中...</div>
           <div v-else-if="!ipInfo || !ipInfo.ok" class="ipinfo-hint ipinfo-error">
             {{ ipInfo?.error || '查询失败' }}，点右上角重试
@@ -677,7 +685,6 @@ const hiddenTiles = computed<CardID[]>(() => {
               </div>
             </div>
           </template>
-
           <div v-if="exitComparison" :class="['egress-verdict', exitComparison.same ? 'same' : 'different']">
             {{ exitComparison.label }}
           </div>
@@ -707,13 +714,13 @@ const hiddenTiles = computed<CardID[]>(() => {
               <span>{{ corporateIPInfoAsn }} · {{ corporateIPInfoIsp }}</span>
             </div>
           </div>
-        </details>
+        </template>
       </div>
     </template>
     <template #traffic>
       <div class="card home-card traffic-card">
         <div class="home-card-title"><BarChart3 :size="15" /> 流量统计</div>
-        <template v-if="store.vpnConnected">
+        <template v-if="trafficAvailable">
           <div class="spark-wrap">
             <svg class="spark" viewBox="0 0 300 56" preserveAspectRatio="none">
               <polyline v-if="rxSpark" :points="rxSpark" class="spark-line spark-rx" />
@@ -743,7 +750,7 @@ const hiddenTiles = computed<CardID[]>(() => {
             </div>
           </div>
         </template>
-        <p v-else class="traffic-empty">连接后显示实时流量</p>
+        <p v-else class="traffic-empty">核心运行后显示实时流量</p>
       </div>
     </template>
     <template #boundary>
@@ -1022,9 +1029,7 @@ summary { cursor: pointer; color: var(--ec-text-2); }
 
 /* ── IP 信息 ── */
 .ipinfo {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--ec-border-soft);
+  min-width: 0;
 }
 
 .ipinfo-head {
@@ -1163,7 +1168,7 @@ summary { cursor: pointer; color: var(--ec-text-2); }
 
 /* ── 流量统计 ── */
 .traffic-card {
-  grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .spark-wrap {

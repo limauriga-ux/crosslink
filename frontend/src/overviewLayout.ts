@@ -1,6 +1,6 @@
 // Layout is a local UI preference, independent of daemon and connection state.
 export const cards = {
-  switches: '独立开关', proxy: '公网代理', traffic: '流量统计',
+  switches: '独立开关', proxy: '公网代理', runtime: '运行状态', egress: '出口 IP 与链路', traffic: '流量统计',
   boundary: '企业路由边界', diagnostics: '连接诊断',
 } as const
 export type CardID = keyof typeof cards

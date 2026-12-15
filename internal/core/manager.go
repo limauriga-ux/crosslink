@@ -150,6 +150,7 @@ type Manager struct {
 	// files after a classification pass adds or drops suffixes. Set once.
 	onCorporateDNSScopeChanged func()
 	lastRx                     int64
+	traffic                    trafficCounters
 	probe                      probeState
 	proxySelections            map[string]string
 	proxyDelays                proxyDelayStore
@@ -455,6 +456,7 @@ func (m *Manager) startCoreLocked() (startErr error) {
 		cancel()
 		return fmt.Errorf("create sing-box core: %w", err)
 	}
+	instance.Router().AppendTracker(&m.traffic)
 	if err := instance.Start(); err != nil {
 		_ = instance.Close()
 		cancel()
@@ -905,12 +907,9 @@ func publicResolverAddresses() []netip.Addr {
 	return servers
 }
 
-func (m *Manager) GetStats() wgdevice.Stats {
-	stats, err := m.runtime.Stats()
-	if err != nil {
-		return wgdevice.Stats{}
-	}
-	return stats
+func (m *Manager) GetStats() TrafficStats {
+	tx, rx := m.traffic.Totals()
+	return TrafficStats{TxBytes: tx, RxBytes: rx}
 }
 
 func (m *Manager) IsConnectionDead() bool {

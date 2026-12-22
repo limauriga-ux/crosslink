@@ -107,6 +107,7 @@ CorpLink 不接管公网。服务端下发的公网 CIDR 会被忽略，私有�
 
 - 国内直连域名使用物理网卡上的阿里 DoH，CDN 定位和直连出口一致。
 - 其他公网域名通过所选代理访问 Cloudflare / Google DoH。代理 DoH 会在默认组和有限个其他节点之间回退，不绑定死一个手选节点。
+- 启动预检同时探测默认 DoH 与物理网卡上的国内 DoH：公网节点全部不可用时，只要物理网卡上的国内 DoH 可用，统一核心和 TUN 仍会启动（公网节点单独标记为故障），不会拆掉国内直连、CorpLink 或 OpenVPN。
 - CorpLink 和 OpenVPN 只解析各自声明的企业域名；同后缀同时归属两条隧道时，OpenVPN 静态 DNS 失败会自动改用当前 CorpLink 隧道的企业 DNS，不会回退到公网 DNS。
 - 代理服务器和控制面主机名使用物理网卡上的小范围 bootstrap DNS，避免被自己的 TUN 截住。
 - 系统 TUN 运行期间，macOS 系统 DNS 会临时指向 TUN 内 DNS（`172.30.77.2`，随 `tun.ip` 递增），确保 `mDNSResponder` 的查询也进入统一核心而不是绕过 TUN 走物理网卡 DNS；停止服务、关闭 TUN 或守护进程重启时会恢复原来的 DNS 配置。

@@ -50,7 +50,7 @@ func TestLocalDNSResolverExchangeUsesCurrentServer(t *testing.T) {
 		response := new(mdns.Msg)
 		response.Answer = append(response.Answer, &mdns.A{
 			Hdr: mdns.RR_Header{Name: query.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
-			A:   net.ParseIP("10.148.8.34").To4(),
+			A:   net.ParseIP("10.0.8.34").To4(),
 		})
 		return response
 	})
@@ -70,7 +70,7 @@ func TestLocalDNSResolverExchangeUsesCurrentServer(t *testing.T) {
 
 	resolver := newLocalDNSResolver("")
 	query := new(mdns.Msg)
-	query.SetQuestion("mp.z01.normandyfunc.com.", mdns.TypeA)
+	query.SetQuestion("mp.z01.private.example.", mdns.TypeA)
 	response, err := resolver.Exchange(context.Background(), query)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestLocalDNSResolverExchangeUsesCurrentServer(t *testing.T) {
 		t.Fatalf("answers = %#v", response.Answer)
 	}
 	record, ok := response.Answer[0].(*mdns.A)
-	if !ok || record.A.String() != "10.148.8.34" {
+	if !ok || record.A.String() != "10.0.8.34" {
 		t.Fatalf("answer = %#v", response.Answer)
 	}
 }

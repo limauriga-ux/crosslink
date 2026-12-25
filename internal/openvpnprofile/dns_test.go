@@ -126,7 +126,7 @@ func (c *staticDNSTestPacketConn) SetWriteDeadline(time.Time) error { return nil
 func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 	raw, err := newStaticDNSTransport(context.Background(), nil, StaticDNSTag, StaticDNSOptions{
 		Endpoint: EndpointTag,
-		Servers:  []string{"10.140.1.88"},
+		Servers:  []string{"10.0.1.88"},
 		Domains:  []string{"Corp.Example."},
 	})
 	if err != nil {
@@ -142,7 +142,7 @@ func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 
 	rawDefault, err := newStaticDNSTransport(context.Background(), nil, StaticDNSTag, StaticDNSOptions{
 		Endpoint: EndpointTag,
-		Servers:  []string{"10.140.1.88"},
+		Servers:  []string{"10.0.1.88"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestStaticDNSTransportPreferredDomainsAreSplitOnly(t *testing.T) {
 func TestStaticDNSTransportUsesVPNDialerUDPPort53(t *testing.T) {
 	dialer := &staticDNSTestDialer{}
 	transport := &StaticDNSTransport{
-		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		servers: []netip.Addr{netip.MustParseAddr("10.0.1.88")},
 		dialer:  dialer,
 	}
 	query := new(mdns.Msg)
@@ -171,14 +171,14 @@ func TestStaticDNSTransportUsesVPNDialerUDPPort53(t *testing.T) {
 	}
 	dialer.mu.Lock()
 	defer dialer.mu.Unlock()
-	if len(dialer.destinations) != 1 || dialer.destinations[0].Addr != netip.MustParseAddr("10.140.1.88") || dialer.destinations[0].Port != 53 {
+	if len(dialer.destinations) != 1 || dialer.destinations[0].Addr != netip.MustParseAddr("10.0.1.88") || dialer.destinations[0].Port != 53 {
 		t.Fatalf("packet destinations = %#v", dialer.destinations)
 	}
 }
 
 func TestStaticDNSTransportFailureDoesNotProducePublicFallback(t *testing.T) {
 	transport := &StaticDNSTransport{
-		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		servers: []netip.Addr{netip.MustParseAddr("10.0.1.88")},
 		dialer:  &staticDNSTestDialer{fail: errors.New("OpenVPN endpoint disconnected")},
 	}
 	query := new(mdns.Msg)
@@ -208,12 +208,12 @@ func TestStaticDNSTransportFallsBackToCorpLinkWhenOpenVPNDNSStalls(t *testing.T)
 	response.Response = true
 	fallback := &fakeCorporateDNSFallback{response: response}
 	transport := &StaticDNSTransport{
-		servers:  []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		servers:  []netip.Addr{netip.MustParseAddr("10.0.1.88")},
 		dialer:   &staticDNSTestDialer{stall: true},
 		fallback: fallback,
 	}
 	query := new(mdns.Msg)
-	query.SetQuestion("i-ai-gw.stepx.com.", mdns.TypeA)
+	query.SetQuestion("i-ai-gw.tenant.example.", mdns.TypeA)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -228,7 +228,7 @@ func TestStaticDNSTransportFallsBackToCorpLinkWhenOpenVPNDNSStalls(t *testing.T)
 
 func TestStaticDNSTransportFallbackDoesNotHideBothFailures(t *testing.T) {
 	transport := &StaticDNSTransport{
-		servers:  []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		servers:  []netip.Addr{netip.MustParseAddr("10.0.1.88")},
 		dialer:   &staticDNSTestDialer{fail: errors.New("openvpn down")},
 		fallback: &fakeCorporateDNSFallback{err: errors.New("corplink down")},
 	}
@@ -242,7 +242,7 @@ func TestStaticDNSTransportFallbackDoesNotHideBothFailures(t *testing.T) {
 
 func TestStaticDNSTransportHonorsContextTimeout(t *testing.T) {
 	transport := &StaticDNSTransport{
-		servers: []netip.Addr{netip.MustParseAddr("10.140.1.88")},
+		servers: []netip.Addr{netip.MustParseAddr("10.0.1.88")},
 		dialer:  &staticDNSTestDialer{stall: true},
 	}
 	query := new(mdns.Msg)

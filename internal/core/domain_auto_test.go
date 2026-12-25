@@ -21,8 +21,8 @@ func TestClassifyPushedDomainsPublishesAcceptedSuffixes(t *testing.T) {
 	published := make(chan struct{}, 1)
 	manager.SetCorporateDNSScopeObserver(func() { published <- struct{}{} })
 	manager.lifecycleMu.Lock()
-	manager.lastDomains = []string{"corp.example", "stepos.com", "google.com"}
-	manager.organizationSuffixes = []string{"stepos.com"}
+	manager.lastDomains = []string{"corp.example", "org.example", "google.com"}
+	manager.organizationSuffixes = []string{"org.example"}
 	manager.resolvePushedDomain = func(context.Context, string) ([]netip.Addr, error) {
 		// Only the unclaimed name reaches the resolver; it answers publicly.
 		return []netip.Addr{netip.MustParseAddr("142.250.1.1")}, nil
@@ -37,13 +37,13 @@ func TestClassifyPushedDomainsPublishesAcceptedSuffixes(t *testing.T) {
 	}
 
 	accepted, rejected := manager.AutoAcceptVerdicts()
-	if len(accepted) != 2 || accepted[0].Reason != corpendpoint.DomainReasonRule || accepted[1].Domain != "stepos.com" {
+	if len(accepted) != 2 || accepted[0].Reason != corpendpoint.DomainReasonRule || accepted[1].Domain != "org.example" {
 		t.Fatalf("accepted = %+v", accepted)
 	}
 	if len(rejected) != 1 || rejected[0].Domain != "google.com" {
 		t.Fatalf("rejected = %+v", rejected)
 	}
-	if got := manager.AutoAcceptedDomains(); len(got) != 1 || got[0] != "stepos.com" {
+	if got := manager.AutoAcceptedDomains(); len(got) != 1 || got[0] != "org.example" {
 		t.Fatalf("auto-accepted domains = %v", got)
 	}
 }
@@ -72,10 +72,10 @@ func TestDisconnectForReconnectClearsDiagnostics(t *testing.T) {
 	generation := manager.runtime.TunnelGeneration()
 	manager.runtime.PublishAutoAccepted(generation, corpendpoint.AutoAcceptResult{
 		Accepted: []corpendpoint.DomainVerdict{
-			{Domain: "vpn.stepos.com", Reason: corpendpoint.DomainReasonOrg, PublicAnswer: true},
+			{Domain: "vpn.org.example", Reason: corpendpoint.DomainReasonOrg, PublicAnswer: true},
 		},
 		Swallowed: []corpendpoint.DomainVerdict{
-			{Domain: "vpn.stepos.com", Reason: corpendpoint.DomainReasonOrg, PublicAnswer: true},
+			{Domain: "vpn.org.example", Reason: corpendpoint.DomainReasonOrg, PublicAnswer: true},
 		},
 	})
 	manager.lifecycleMu.Lock()
@@ -103,7 +103,7 @@ func TestDisconnectForReconnectClearsDiagnostics(t *testing.T) {
 func TestSeedOrganizationProfileFillsFamilyWithoutActivating(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.SeedOrganizationProfile(openvpnprofile.Profile{
-		Domains: []string{"vpn.stepos.com"},
+		Domains: []string{"vpn.org.example"},
 		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5"}},
 	})
 	manager.lifecycleMu.Lock()
@@ -113,7 +113,7 @@ func TestSeedOrganizationProfileFillsFamilyWithoutActivating(t *testing.T) {
 	if openVPN != nil {
 		t.Fatal("seeding activated an OpenVPN runtime config")
 	}
-	if len(got) != 1 || got[0] != "stepos.com" {
+	if len(got) != 1 || got[0] != "org.example" {
 		t.Fatalf("organization suffixes = %v", got)
 	}
 }
@@ -144,14 +144,14 @@ func TestRefreshOrganizationSuffixesFollowsOpenVPNProfile(t *testing.T) {
 	manager := New(cfg)
 	manager.lifecycleMu.Lock()
 	manager.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{
-		Domains: []string{"vpn.stepos.com", "intranet.stepx.com"},
+		Domains: []string{"vpn.org.example", "intranet.tenant.example"},
 		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5"}},
 	}}
 	manager.refreshOrganizationSuffixesLocked()
 	manager.lifecycleMu.Unlock()
 
 	got := manager.organizationSuffixes
-	want := []string{"stepos.com", "stepx.com"}
+	want := []string{"org.example", "tenant.example"}
 	if len(got) != len(want) {
 		t.Fatalf("organization suffixes = %v", got)
 	}

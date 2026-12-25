@@ -11,11 +11,11 @@ import (
 func TestParseDHCPDNSServers(t *testing.T) {
 	packet := `op = BOOTREPLY
 options:
-domain_name_server (ip_mult): {10.35.227.4, 10.35.227.5}
-domain_name_server (ip_mult): {10.35.227.4, 10.35.227.6}
+domain_name_server (ip_mult): {10.0.0.4, 10.0.0.5}
+domain_name_server (ip_mult): {10.0.0.4, 10.0.0.6}
 `
 	got := parseDHCPDNSServers(packet)
-	want := []string{"10.35.227.4", "10.35.227.5", "10.35.227.6"}
+	want := []string{"10.0.0.4", "10.0.0.5", "10.0.0.6"}
 	if len(got) != len(want) {
 		t.Fatalf("servers = %v, want %v", got, want)
 	}
@@ -36,10 +36,10 @@ func TestCurrentLocalDNSServersPrefersSavedManualDNS(t *testing.T) {
 	})
 	previousIPConfig := systemDNSIPConfig
 	systemDNSIPConfig = func(args ...string) ([]byte, error) {
-		return []byte("domain_name_server (ip_mult): {10.99.0.1}\n"), nil
+		return []byte("domain_name_server (ip_mult): {10.0.0.1}\n"), nil
 	}
 	defer func() { systemDNSIPConfig = previousIPConfig }()
-	if err := ApplySystemDNS("172.30.77.2"); err != nil {
+	if err := ApplySystemDNS("192.0.2.53"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := CurrentLocalDNSServers("en0")
@@ -58,17 +58,17 @@ func TestCurrentLocalDNSServersUsesDHCPWhenStateWasDHCP(t *testing.T) {
 		if len(args) != 2 || args[0] != "getpacket" || args[1] != "en0" {
 			return nil, errors.New("unexpected ipconfig args")
 		}
-		return []byte("domain_name_server (ip_mult): {10.35.227.4, 10.35.227.5}\n"), nil
+		return []byte("domain_name_server (ip_mult): {10.0.0.4, 10.0.0.5}\n"), nil
 	}
 	defer func() { systemDNSIPConfig = previousIPConfig }()
-	if err := ApplySystemDNS("172.30.77.2"); err != nil {
+	if err := ApplySystemDNS("192.0.2.53"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := CurrentLocalDNSServers("en0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].String() != "10.35.227.4" || got[1].String() != "10.35.227.5" {
+	if len(got) != 2 || got[0].String() != "10.0.0.4" || got[1].String() != "10.0.0.5" {
 		t.Fatalf("local DNS = %v", got)
 	}
 }

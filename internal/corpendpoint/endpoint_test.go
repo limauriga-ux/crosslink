@@ -7,21 +7,21 @@ import (
 
 func TestEndpointPreferredRoutesYieldToArmedAuthScope(t *testing.T) {
 	runtime := NewRuntime()
-	runtime.UpdateRoutes([]string{"10.42.0.0/16"}, []string{"zyql.com"}, nil, false)
+	runtime.UpdateRoutes([]string{"10.42.0.0/16"}, []string{"auth.example"}, nil, false)
 	endpoint := &Endpoint{runtime: runtime}
 
-	if !endpoint.PreferredDomain(nil, "api.zyql.com") {
+	if !endpoint.PreferredDomain(nil, "api.auth.example") {
 		t.Fatal("corporate suffix did not select the corporate endpoint")
 	}
 	if !endpoint.PreferredAddress(nil, netip.MustParseAddr("10.42.1.5")) {
 		t.Fatal("corporate route did not select the corporate endpoint")
 	}
 
-	runtime.SetPublicAuthScope("ovpn.zyql.com", 0)
-	if endpoint.PreferredDomain(nil, "ovpn.zyql.com") || endpoint.PreferredDomain(nil, "idp.ovpn.zyql.com") {
+	runtime.SetPublicAuthScope("vpn.auth.example", 0)
+	if endpoint.PreferredDomain(nil, "vpn.auth.example") || endpoint.PreferredDomain(nil, "idp.vpn.auth.example") {
 		t.Fatal("armed authentication domain still claimed by the corporate endpoint")
 	}
-	if !endpoint.PreferredDomain(nil, "api.zyql.com") {
+	if !endpoint.PreferredDomain(nil, "api.auth.example") {
 		t.Fatal("authentication scope shadowed an unrelated corporate suffix")
 	}
 
@@ -34,7 +34,7 @@ func TestEndpointPreferredRoutesYieldToArmedAuthScope(t *testing.T) {
 	}
 
 	runtime.SetPublicAuthScope("", 0)
-	if !endpoint.PreferredDomain(nil, "ovpn.zyql.com") || !endpoint.PreferredAddress(nil, netip.MustParseAddr("10.42.1.5")) {
+	if !endpoint.PreferredDomain(nil, "vpn.auth.example") || !endpoint.PreferredAddress(nil, netip.MustParseAddr("10.42.1.5")) {
 		t.Fatal("cleared authentication scope did not restore corporate preference")
 	}
 }

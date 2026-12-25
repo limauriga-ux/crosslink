@@ -70,7 +70,7 @@ func (r *closeBeforeListRoundTripper) RoundTrip(*http.Request) (*http.Response, 
 
 func TestListNodesClosesIdleConnectionBeforeRequest(t *testing.T) {
 	session := LoadSession(t.TempDir() + "/session.json")
-	session.Server = "https://feilian.example:10443"
+	session.Server = "https://control.example:10443"
 	client := NewClientWithConfig(session, config.CorplinkConfig{})
 	transport := &closeBeforeListRoundTripper{}
 	client.mu.Lock()
@@ -88,7 +88,7 @@ func TestListNodesClosesIdleConnectionBeforeRequest(t *testing.T) {
 
 func TestResolveServerIPv4UsesPhysicalLookupAndReturnsAllUniqueAddresses(t *testing.T) {
 	session := LoadSession(t.TempDir() + "/session.json")
-	session.Server = "https://feilian.basemind.com:10443"
+	session.Server = "https://control.enterprise.example:10443"
 	client := NewClientWithConfig(session, config.CorplinkConfig{})
 	var lookedUp string
 	var hadDeadline bool
@@ -96,7 +96,7 @@ func TestResolveServerIPv4UsesPhysicalLookupAndReturnsAllUniqueAddresses(t *test
 	client.lookupHost = func(ctx context.Context, host string) ([]string, error) {
 		lookedUp = host
 		_, hadDeadline = ctx.Deadline()
-		return []string{"14.103.68.157", "10.148.10.4", "14.103.68.157", "2001:db8::1", "14.103.91.199"}, nil
+		return []string{"203.0.113.10", "10.0.10.4", "203.0.113.10", "2001:db8::1", "203.0.113.11"}, nil
 	}
 	client.mu.Unlock()
 
@@ -104,10 +104,10 @@ func TestResolveServerIPv4UsesPhysicalLookupAndReturnsAllUniqueAddresses(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lookedUp != "feilian.basemind.com" || !hadDeadline {
+	if lookedUp != "control.enterprise.example" || !hadDeadline {
 		t.Fatalf("lookup host=%q deadline=%v", lookedUp, hadDeadline)
 	}
-	want := []string{"14.103.68.157", "10.148.10.4", "14.103.91.199"}
+	want := []string{"203.0.113.10", "10.0.10.4", "203.0.113.11"}
 	if strings.Join(addresses, ",") != strings.Join(want, ",") {
 		t.Fatalf("resolved addresses=%v want=%v", addresses, want)
 	}

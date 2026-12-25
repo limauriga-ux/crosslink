@@ -72,22 +72,22 @@ func TestClassifyPushedDomainsAcceptsRuleOrgAndPrivateAnswers(t *testing.T) {
 		context.Background(),
 		[]string{
 			"rulled.corp.example",
-			"vpn.stepos.com",
-			"t-stepos.com",
+			"vpn.org.example",
+			"t-org.example",
 			"intranet.partner.example",
 			"google.com",
 			"dead.company.example",
 			"com",
 		},
 		DomainScope{ExactDomains: map[string]struct{}{}, DomainSuffixes: []string{"corp.example"}},
-		[]string{"stepx.com", "stepos.com"},
+		[]string{"tenant.example", "org.example"},
 		resolver,
 	)
 	got := reasons(result)
 	want := map[string]DomainReason{
 		"rulled.corp.example":      DomainReasonRule,
-		"vpn.stepos.com":           DomainReasonOrg,
-		"t-stepos.com":             DomainReasonNoAnswer,
+		"vpn.org.example":          DomainReasonOrg,
+		"t-org.example":            DomainReasonNoAnswer,
 		"intranet.partner.example": DomainReasonPrivateAnswer,
 		"google.com":               DomainReasonPublicAnswer,
 		"dead.company.example":     DomainReasonNoAnswer,
@@ -126,12 +126,12 @@ func TestClassifyPushedDomainsFailsClosedOnCancellation(t *testing.T) {
 	cancel()
 	result := ClassifyPushedDomains(
 		ctx,
-		[]string{"slow.partner.example", "kept.stepos.com"},
+		[]string{"slow.partner.example", "kept.org.example"},
 		DomainScope{ExactDomains: map[string]struct{}{}},
-		[]string{"stepos.com"},
+		[]string{"org.example"},
 		privateResolver(nil),
 	)
-	if len(result.Accepted) != 1 || result.Accepted[0].Domain != "kept.stepos.com" {
+	if len(result.Accepted) != 1 || result.Accepted[0].Domain != "kept.org.example" {
 		t.Fatalf("cancelled pass changed policy: %+v", result)
 	}
 	if len(result.Rejected) != 0 {
@@ -141,10 +141,10 @@ func TestClassifyPushedDomainsFailsClosedOnCancellation(t *testing.T) {
 
 func TestOrganizationSuffixesKeepSiblingsUnderOneCompany(t *testing.T) {
 	got := OrganizationSuffixes(
-		[]string{"stepos.com", "stepx.com"},
-		[]string{"vpn.stepx.com:12294", "192.0.2.10:1194"},
+		[]string{"org.example", "tenant.example"},
+		[]string{"vpn.tenant.example:12294", "192.0.2.10:1194"},
 	)
-	want := []string{"stepos.com", "stepx.com"}
+	want := []string{"org.example", "tenant.example"}
 	if len(got) != len(want) {
 		t.Fatalf("organization suffixes = %v", got)
 	}
@@ -158,52 +158,52 @@ func TestOrganizationSuffixesKeepSiblingsUnderOneCompany(t *testing.T) {
 func TestRuntimeAutoAcceptedDomainsSelectCorporateEndpoint(t *testing.T) {
 	runtime := NewRuntime()
 	runtime.SetCorporateDomainScope(nil, []string{"corp.example"})
-	runtime.UpdateRoutes([]string{"10.42.0.0/16"}, []string{"corp.example", "stepos.com"}, nil, false)
+	runtime.UpdateRoutes([]string{"10.42.0.0/16"}, []string{"corp.example", "org.example"}, nil, false)
 	generation := runtime.TunnelGeneration()
 
 	if !runtime.PublishAutoAccepted(generation, AutoAcceptResult{Accepted: []DomainVerdict{
-		{Domain: "stepos.com", Reason: DomainReasonOrg},
+		{Domain: "org.example", Reason: DomainReasonOrg},
 	}}) {
 		t.Fatal("publishing accepted domains reported no change")
 	}
-	if !runtime.MatchCorporateDomain("git.stepos.com") || !runtime.MatchDomain("git.stepos.com") {
+	if !runtime.MatchCorporateDomain("git.org.example") || !runtime.MatchDomain("git.org.example") {
 		t.Fatal("auto-accepted suffix did not enter the corporate scope")
 	}
 	if runtime.MatchCorporateDomain("google.com") {
 		t.Fatal("unclaimed suffix entered the corporate scope")
 	}
-	if got := runtime.AutoAcceptedDomains(); len(got) != 1 || got[0] != "stepos.com" {
+	if got := runtime.AutoAcceptedDomains(); len(got) != 1 || got[0] != "org.example" {
 		t.Fatalf("accepted domains = %v", got)
 	}
 
 	// Releasing (profile change) drops the claim; the tunnel stays current.
 	runtime.ReleaseAutoAccepted()
-	if runtime.MatchCorporateDomain("git.stepos.com") {
+	if runtime.MatchCorporateDomain("git.org.example") {
 		t.Fatal("release left the previous claim active")
 	}
 }
 func TestRuntimeAutoAcceptedEvidenceDoesNotOutliveTunnel(t *testing.T) {
 	runtime := NewRuntime()
 	// The route snapshot carries no suffix; only the classification result can
-	// claim stepos.com while the tunnel is live.
+	// claim org.example while the tunnel is live.
 	runtime.UpdateRoutes(nil, nil, nil, false)
 	generation := runtime.TunnelGeneration()
 	if !runtime.PublishAutoAccepted(generation, AutoAcceptResult{Accepted: []DomainVerdict{
-		{Domain: "stepos.com", Reason: DomainReasonOrg},
+		{Domain: "org.example", Reason: DomainReasonOrg},
 	}}) {
 		t.Fatal("live tunnel rejected its own classification pass")
 	}
-	if !runtime.MatchCorporateDomain("git.stepos.com") {
+	if !runtime.MatchCorporateDomain("git.org.example") {
 		t.Fatal("accepted suffix did not select the corporate endpoint")
 	}
 
 	runtime.Deactivate()
-	if runtime.MatchCorporateDomain("git.stepos.com") {
+	if runtime.MatchCorporateDomain("git.org.example") {
 		t.Fatal("auto-accepted claim survived the tunnel teardown")
 	}
 	// A pass started for the previous tunnel must not publish over the next one.
 	if runtime.PublishAutoAccepted(generation, AutoAcceptResult{Accepted: []DomainVerdict{
-		{Domain: "stepos.com", Reason: DomainReasonOrg},
+		{Domain: "org.example", Reason: DomainReasonOrg},
 	}}) {
 		t.Fatal("a pass from the previous tunnel was published")
 	}
@@ -225,11 +225,11 @@ func TestRuntimeAdoptInvalidatesPreviousTunnelEvidence(t *testing.T) {
 		t.Fatal("Adopt did not advance the tunnel generation")
 	}
 	if runtime.PublishAutoAccepted(staleGeneration, AutoAcceptResult{Accepted: []DomainVerdict{
-		{Domain: "stepos.com", Reason: DomainReasonOrg},
+		{Domain: "org.example", Reason: DomainReasonOrg},
 	}}) {
 		t.Fatal("a pass from the previous tunnel published onto the new one")
 	}
-	if runtime.MatchCorporateDomain("git.stepos.com") {
+	if runtime.MatchCorporateDomain("git.org.example") {
 		t.Fatal("stale claim selected the corporate endpoint")
 	}
 }
@@ -239,17 +239,17 @@ func TestRuntimeAdoptInvalidatesPreviousTunnelEvidence(t *testing.T) {
 // already yields to the OpenVPN claim; split DNS must agree with it.
 func TestMatchCorporateDomainYieldsToOpenVPNClaims(t *testing.T) {
 	runtime := NewRuntime()
-	runtime.SetOpenVPNClaims(nil, []string{"stepos.com"})
+	runtime.SetOpenVPNClaims(nil, []string{"org.example"})
 	runtime.UpdateRoutes([]string{"10.42.0.0/16"}, []string{"other.example"}, nil, false)
 	generation := runtime.TunnelGeneration()
 	runtime.PublishAutoAccepted(generation, AutoAcceptResult{Accepted: []DomainVerdict{
-		{Domain: "stepos.com", Reason: DomainReasonPrivateAnswer},
+		{Domain: "org.example", Reason: DomainReasonPrivateAnswer},
 	}})
 
-	if runtime.MatchCorporateDomain("git.stepos.com") {
+	if runtime.MatchCorporateDomain("git.org.example") {
 		t.Fatal("split DNS kept a suffix the OpenVPN tunnel owns")
 	}
-	if runtime.MatchDomain("git.stepos.com") {
+	if runtime.MatchDomain("git.org.example") {
 		t.Fatal("routing kept a suffix the OpenVPN tunnel owns")
 	}
 	if !runtime.MatchCorporateDomain("git.other.example") {
@@ -264,11 +264,11 @@ func TestClassifyPushedDomainsKeepsEvidenceWhenCancelled(t *testing.T) {
 	cancel()
 	result := ClassifyPushedDomainsWithEvidence(
 		ctx,
-		[]string{"vpn.stepos.com"},
+		[]string{"vpn.org.example"},
 		DomainScope{ExactDomains: map[string]struct{}{}},
-		[]string{"stepos.com"},
+		[]string{"org.example"},
 		privateResolver(nil),
-		map[string]bool{"vpn.stepos.com": true},
+		map[string]bool{"vpn.org.example": true},
 	)
 	if len(result.Accepted) != 1 {
 		t.Fatalf("claimed suffix dropped by a cancelled pass: %+v", result.Accepted)
@@ -283,10 +283,10 @@ func TestClassifyPushedDomainsKeepsEvidenceWhenCancelled(t *testing.T) {
 
 func TestRuntimePublishAutoAcceptedReportsNoChangeForIdenticalSet(t *testing.T) {
 	runtime := NewRuntime()
-	runtime.UpdateRoutes(nil, []string{"stepos.com"}, nil, false)
+	runtime.UpdateRoutes(nil, []string{"org.example"}, nil, false)
 	generation := runtime.TunnelGeneration()
 	result := AutoAcceptResult{Accepted: []DomainVerdict{
-		{Domain: "stepos.com", Reason: DomainReasonOrg},
+		{Domain: "org.example", Reason: DomainReasonOrg},
 	}}
 	if !runtime.PublishAutoAccepted(generation, result) {
 		t.Fatal("first publish reported no change")
@@ -301,20 +301,20 @@ func TestRuntimePublishAutoAcceptedReportsNoChangeForIdenticalSet(t *testing.T) 
 // the operator can write the missing DIRECT rule.
 func TestClassifyPushedDomainsReportsClaimedPublicAnswers(t *testing.T) {
 	resolver := privateResolver(map[string][]string{
-		"vpn.stepos.com":      {"139.224.48.137"},
-		"intranet.stepos.com": {"10.42.8.9"},
+		"vpn.org.example":      {"203.0.113.5"},
+		"intranet.org.example": {"10.42.8.9"},
 	})
 	result := ClassifyPushedDomains(
 		context.Background(),
-		[]string{"vpn.stepos.com", "intranet.stepos.com", "keep.corp.example"},
+		[]string{"vpn.org.example", "intranet.org.example", "keep.corp.example"},
 		DomainScope{ExactDomains: map[string]struct{}{}, DomainSuffixes: []string{"corp.example"}},
-		[]string{"stepos.com"},
+		[]string{"org.example"},
 		resolver,
 	)
 	if len(result.Accepted) != 3 {
 		t.Fatalf("accepted = %+v", result.Accepted)
 	}
-	if len(result.Swallowed) != 1 || result.Swallowed[0].Domain != "vpn.stepos.com" {
+	if len(result.Swallowed) != 1 || result.Swallowed[0].Domain != "vpn.org.example" {
 		t.Fatalf("swallowed = %+v", result.Swallowed)
 	}
 	if result.Swallowed[0].Reason != DomainReasonOrg || !result.Swallowed[0].PublicAnswer {
@@ -328,15 +328,15 @@ func TestRuntimeSwallowedDomainsFollowTheTunnel(t *testing.T) {
 	generation := runtime.TunnelGeneration()
 	runtime.PublishAutoAccepted(generation, AutoAcceptResult{
 		Accepted: []DomainVerdict{
-			{Domain: "vpn.stepos.com", Reason: DomainReasonOrg, PublicAnswer: true},
-			{Domain: "intranet.stepos.com", Reason: DomainReasonPrivateAnswer},
+			{Domain: "vpn.org.example", Reason: DomainReasonOrg, PublicAnswer: true},
+			{Domain: "intranet.org.example", Reason: DomainReasonPrivateAnswer},
 		},
 		Swallowed: []DomainVerdict{
-			{Domain: "vpn.stepos.com", Reason: DomainReasonOrg, PublicAnswer: true},
+			{Domain: "vpn.org.example", Reason: DomainReasonOrg, PublicAnswer: true},
 		},
 	})
 	swallowed := runtime.SwallowedDomains()
-	if len(swallowed) != 1 || swallowed[0].Domain != "vpn.stepos.com" {
+	if len(swallowed) != 1 || swallowed[0].Domain != "vpn.org.example" {
 		t.Fatalf("swallowed = %+v", swallowed)
 	}
 	runtime.Deactivate()

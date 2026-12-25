@@ -99,9 +99,9 @@ func TestStartCoreAppliesDirectDomainOverride(t *testing.T) {
 		],
 		"route":{
 			"rules":[
-				{"domain":["feilian.basemind.com"],"outbound":"direct"},
-				{"domain_suffix":["wide.basemind.com"],"outbound":"direct"},
-				{"domain_suffix":[".basemind.com"],"outbound":"corp"}
+				{"domain":["control.enterprise.example"],"outbound":"direct"},
+				{"domain_suffix":["wide.enterprise.example"],"outbound":"direct"},
+				{"domain_suffix":[".enterprise.example"],"outbound":"corp"}
 			],
 			"final":"edge"
 		}
@@ -126,29 +126,29 @@ func TestStartCoreAppliesDirectDomainOverride(t *testing.T) {
 	}
 	defer manager.Disconnect()
 
-	if manager.runtime.MatchDomain("feilian.basemind.com") || manager.runtime.MatchCorporateDomain("feilian.basemind.com") {
+	if manager.runtime.MatchDomain("control.enterprise.example") || manager.runtime.MatchCorporateDomain("control.enterprise.example") {
 		t.Fatal("manager did not apply explicit DIRECT override for control server")
 	}
-	if !manager.runtime.MatchDomain("git.basemind.com") || !manager.runtime.MatchCorporateDomain("git.basemind.com") {
+	if !manager.runtime.MatchDomain("git.enterprise.example") || !manager.runtime.MatchCorporateDomain("git.enterprise.example") {
 		t.Fatal("manager dropped unrelated corporate suffix")
 	}
-	if !manager.runtime.MatchDomain("www.wide.basemind.com") || !manager.runtime.MatchCorporateDomain("www.wide.basemind.com") {
+	if !manager.runtime.MatchDomain("www.wide.enterprise.example") || !manager.runtime.MatchCorporateDomain("www.wide.enterprise.example") {
 		t.Fatal("direct domain-suffix rule carved out a corporate suffix")
 	}
 	directDomains, _, active := manager.DirectDNSPolicy()
 	if !active {
 		t.Fatal("explicit DIRECT exact DNS policy is inactive")
 	}
-	hasFeilian := false
+	hasControl := false
 	for _, domain := range directDomains {
 		switch domain {
-		case "feilian.basemind.com":
-			hasFeilian = true
-		case "wide.basemind.com":
+		case "control.enterprise.example":
+			hasControl = true
+		case "wide.enterprise.example":
 			t.Fatal("direct domain-suffix rule entered split DNS policy")
 		}
 	}
-	if !hasFeilian {
+	if !hasControl {
 		t.Fatal("explicit DIRECT exact domain missing from split DNS policy")
 	}
 }

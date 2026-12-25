@@ -85,16 +85,16 @@ func TestPublicDNSBoundsOneDeadTransportBeforeFallback(t *testing.T) {
 
 func TestAuthenticationScopeOverridesCorporateSuffix(t *testing.T) {
 	query := new(mdns.Msg)
-	query.SetQuestion("ovpn.zyql.com.", mdns.TypeA)
+	query.SetQuestion("vpn.auth.example.", mdns.TypeA)
 	response := new(mdns.Msg)
 	response.SetReply(query)
 	public := &fakeDNSTransport{tag: "public-doh", response: response}
 	runtime := NewRuntime()
-	runtime.UpdateRoutes(nil, []string{"zyql.com"}, nil, false)
-	runtime.SetPublicAuthScope("ovpn.zyql.com", 0)
+	runtime.UpdateRoutes(nil, []string{"auth.example"}, nil, false)
+	runtime.SetPublicAuthScope("vpn.auth.example", 0)
 	transport := &DNSTransport{runtime: runtime, publicTransports: []adapter.DNSTransport{public}}
 
-	if !transport.PreferredDomain("ovpn.zyql.com") {
+	if !transport.PreferredDomain("vpn.auth.example") {
 		t.Fatal("authentication hostname did not arm the DNS mux rule")
 	}
 	got, err := transport.Exchange(context.Background(), query)
@@ -103,13 +103,13 @@ func TestAuthenticationScopeOverridesCorporateSuffix(t *testing.T) {
 	}
 
 	idp := new(mdns.Msg)
-	idp.SetQuestion("idp.ovpn.zyql.com.", mdns.TypeA)
+	idp.SetQuestion("idp.vpn.auth.example.", mdns.TypeA)
 	if _, err := transport.Exchange(context.Background(), idp); err != nil || public.calls != 2 {
 		t.Fatalf("authentication IdP sibling calls=%d err=%v, want public DNS", public.calls, err)
 	}
 
 	sibling := new(mdns.Msg)
-	sibling.SetQuestion("api.zyql.com.", mdns.TypeA)
+	sibling.SetQuestion("api.auth.example.", mdns.TypeA)
 	if _, err := transport.Exchange(context.Background(), sibling); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("non-excepted corporate sibling error=%v, want unavailable corporate tunnel", err)
 	}
@@ -120,10 +120,10 @@ func TestAuthenticationScopeOverridesCorporateSuffix(t *testing.T) {
 
 func TestCorporateDNSFallbackNeverLeaksOrUsesPublicDNS(t *testing.T) {
 	query := new(mdns.Msg)
-	query.SetQuestion("i-ai-gw.stepx.com.", mdns.TypeA)
+	query.SetQuestion("i-ai-gw.tenant.example.", mdns.TypeA)
 	public := &fakeDNSTransport{tag: "public-doh"}
 	runtime := NewRuntime()
-	runtime.UpdateRoutes(nil, []string{"stepx.com"}, []netip.Addr{netip.MustParseAddr("10.142.5.20")}, false)
+	runtime.UpdateRoutes(nil, []string{"tenant.example"}, []netip.Addr{netip.MustParseAddr("10.0.5.20")}, false)
 	transport := &DNSTransport{runtime: runtime, publicTransports: []adapter.DNSTransport{public}}
 	if _, err := transport.ExchangeCorporateFallback(context.Background(), query); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("inactive CorpLink fallback error = %v, want unavailable", err)
@@ -135,10 +135,10 @@ func TestCorporateDNSFallbackNeverLeaksOrUsesPublicDNS(t *testing.T) {
 
 func TestCorporateDNSFallbackRejectsUnclaimedSuffix(t *testing.T) {
 	query := new(mdns.Msg)
-	query.SetQuestion("i-ai-gw.stepx.com.", mdns.TypeA)
+	query.SetQuestion("i-ai-gw.tenant.example.", mdns.TypeA)
 	runtime := NewRuntime()
 	runtime.SetCorporateDomainScope(nil, []string{"corp.example"})
-	runtime.UpdateRoutes(nil, []string{"stepx.com"}, []netip.Addr{netip.MustParseAddr("10.142.5.20")}, false)
+	runtime.UpdateRoutes(nil, []string{"tenant.example"}, []netip.Addr{netip.MustParseAddr("10.0.5.20")}, false)
 	transport := &DNSTransport{runtime: runtime}
 	if _, err := transport.ExchangeCorporateFallback(context.Background(), query); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("unclaimed fallback error = %v, want unavailable", err)
@@ -180,9 +180,9 @@ func nxdomainFor(query *mdns.Msg) *mdns.Msg {
 }
 
 func TestPublicDNSLocalFallbackOnNXDOMAINPrivateAnswer(t *testing.T) {
-	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	query := queryFor("mp.z01.private.example.", mdns.TypeA)
 	publicResponse := nxdomainFor(query)
-	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	localResponse := replyWithA(query, "mp.z01.private.example.", "10.0.8.34")
 	public := &fakeDNSTransport{tag: "public", response: publicResponse}
 	local := &fakeDNSTransport{tag: "local", response: localResponse}
 	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
@@ -215,7 +215,7 @@ func TestPublicDNSLocalFallbackRejectsUnsafeAddresses(t *testing.T) {
 }
 
 func TestPublicDNSLocalFallbackAdoptsNODATAForInternalName(t *testing.T) {
-	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeHTTPS)
+	query := queryFor("mp.z01.private.example.", mdns.TypeHTTPS)
 	publicResponse := nxdomainFor(query)
 	localResponse := new(mdns.Msg)
 	localResponse.SetReply(query)
@@ -255,10 +255,10 @@ func TestPublicDNSLocalFallbackRejectsPublicSVCBHint(t *testing.T) {
 }
 
 func TestPublicDNSLocalFallbackOnAddressNODATA(t *testing.T) {
-	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	query := queryFor("mp.z01.private.example.", mdns.TypeA)
 	publicResponse := new(mdns.Msg)
 	publicResponse.SetReply(query)
-	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	localResponse := replyWithA(query, "mp.z01.private.example.", "10.0.8.34")
 	public := &fakeDNSTransport{tag: "public", response: publicResponse}
 	local := &fakeDNSTransport{tag: "local", response: localResponse}
 	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
@@ -273,9 +273,9 @@ func TestPublicDNSLocalFallbackOnAddressNODATA(t *testing.T) {
 }
 
 func TestPublicDNSDoesNotFallbackOnPublicError(t *testing.T) {
-	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	query := queryFor("mp.z01.private.example.", mdns.TypeA)
 	publicErr := errors.New("proxy DoH exchange: timeout")
-	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	localResponse := replyWithA(query, "mp.z01.private.example.", "10.0.8.34")
 	public := &fakeDNSTransport{tag: "public", err: publicErr}
 	local := &fakeDNSTransport{tag: "local", response: localResponse}
 	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
@@ -302,9 +302,9 @@ func TestPublicDNSDoesNotFallbackOnPublicAnswer(t *testing.T) {
 }
 
 func TestFallbackDNSTransportUsesRuntimeLocalResolver(t *testing.T) {
-	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	query := queryFor("mp.z01.private.example.", mdns.TypeA)
 	publicResponse := nxdomainFor(query)
-	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	localResponse := replyWithA(query, "mp.z01.private.example.", "10.0.8.34")
 	public := &fakeDNSTransport{tag: "primary", response: publicResponse}
 	local := &fakeDNSTransport{tag: "local", response: localResponse}
 	runtime := NewRuntime()

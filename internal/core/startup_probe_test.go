@@ -96,7 +96,7 @@ func TestProbeDNSPathFallsBackToDomesticDNSWhenProxyDoHFails(t *testing.T) {
 		if transport.Tag() != domestic.Tag() {
 			return nil, fmt.Errorf("unexpected lookup transport %q", transport.Tag())
 		}
-		return []netip.Addr{netip.MustParseAddr("180.163.151.162")}, nil
+		return []netip.Addr{netip.MustParseAddr("198.51.100.53")}, nil
 	}}
 	if err := probeDNSPath(context.Background(), nil, manager, router); err != nil {
 		t.Fatalf("startup probe rejected a working direct resolver: %v", err)
@@ -135,7 +135,7 @@ func TestProbeDNSPathCancelsSlowResolverAfterSuccess(t *testing.T) {
 			close(canceled)
 			return nil, ctx.Err()
 		}
-		return []netip.Addr{netip.MustParseAddr("180.163.151.162")}, nil
+		return []netip.Addr{netip.MustParseAddr("198.51.100.53")}, nil
 	}}
 	if err := probeDNSPath(context.Background(), nil, manager, router); err != nil {
 		t.Fatalf("startup probe failed: %v", err)
@@ -161,7 +161,7 @@ func TestProbeDNSPathRejectsEmptyAnswer(t *testing.T) {
 func TestProbeDNSPathRejectsPrivateSplitHorizonAnswer(t *testing.T) {
 	manager, _ := newStartupProbeManager()
 	router := &startupProbeRouter{lookup: func(context.Context, adapter.DNSTransport) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("10.148.8.34")}, nil
+		return []netip.Addr{netip.MustParseAddr("10.0.8.34")}, nil
 	}}
 	err := probeDNSPath(context.Background(), nil, manager, router)
 	if err == nil || !strings.Contains(err.Error(), "returned no addresses") {

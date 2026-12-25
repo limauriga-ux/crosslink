@@ -22,7 +22,7 @@ func TestOpenVPNStatusDTOCopiesChallengeWithoutCredentials(t *testing.T) {
 		Active:     true,
 		State:      "auth-pending",
 		IPv4:       []string{netip.MustParsePrefix("10.8.0.2/24").String()},
-		DNS:        []string{"10.140.1.88"},
+		DNS:        []string{"10.0.1.88"},
 		Challenge: &vpnpkg.OpenVPNChallenge{
 			ID: "challenge", Kind: "secret", Username: "employee", Message: "OTP", URLAllowed: true, Deadline: deadline,
 		},
@@ -62,13 +62,13 @@ func TestUsesCorplinkControlNetwork(t *testing.T) {
 }
 
 func TestMergeEnterpriseSplitDNSPolicyLaterExplicitPolicyWins(t *testing.T) {
-	corpDNS := netip.MustParseAddr("10.142.5.20")
-	openVPNDNS := netip.MustParseAddr("10.140.1.88")
+	corpDNS := netip.MustParseAddr("10.0.5.20")
+	openVPNDNS := netip.MustParseAddr("10.0.1.88")
 	policies := make(map[string][]netip.Addr)
-	mergeEnterpriseSplitDNSPolicy(policies, []string{"stepos.com", "corp.example"}, []netip.Addr{corpDNS})
-	mergeEnterpriseSplitDNSPolicy(policies, []string{"stepos.com", "ovpn.example"}, []netip.Addr{openVPNDNS})
+	mergeEnterpriseSplitDNSPolicy(policies, []string{"org.example", "corp.example"}, []netip.Addr{corpDNS})
+	mergeEnterpriseSplitDNSPolicy(policies, []string{"org.example", "ovpn.example"}, []netip.Addr{openVPNDNS})
 
-	if got := policies["stepos.com"]; len(got) != 1 || got[0] != openVPNDNS {
+	if got := policies["org.example"]; len(got) != 1 || got[0] != openVPNDNS {
 		t.Fatalf("overlap policy = %v, want OpenVPN %s", got, openVPNDNS)
 	}
 	if got := policies["corp.example"]; len(got) != 1 || got[0] != corpDNS {

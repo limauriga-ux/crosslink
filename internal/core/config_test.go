@@ -141,20 +141,20 @@ func fmtOutbound(value any) string {
 
 func TestCorporateDNSPolicyRequiresConnectedExplicitScope(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
-	manager.corporateDNSDomains = []string{"exact.stepos.com", "stepos.com", "zyql.com"}
-	manager.lastDNS = []netip.Addr{netip.MustParseAddr("10.142.5.20")}
+	manager.corporateDNSDomains = []string{"exact.org.example", "org.example", "auth.example"}
+	manager.lastDNS = []netip.Addr{netip.MustParseAddr("10.0.5.20")}
 	if domains, servers, active := manager.CorporateDNSPolicy(); active || domains != nil || servers != nil {
 		t.Fatalf("disconnected policy = %v %v active=%t", domains, servers, active)
 	}
 
 	manager.status.Connected = true
 	domains, servers, active := manager.CorporateDNSPolicy()
-	if !active || !reflect.DeepEqual(domains, []string{"exact.stepos.com", "stepos.com", "zyql.com"}) || !reflect.DeepEqual(servers, []netip.Addr{netip.MustParseAddr("10.142.5.20")}) {
+	if !active || !reflect.DeepEqual(domains, []string{"exact.org.example", "org.example", "auth.example"}) || !reflect.DeepEqual(servers, []netip.Addr{netip.MustParseAddr("10.0.5.20")}) {
 		t.Fatalf("connected policy = %v %v active=%t", domains, servers, active)
 	}
 	domains[0] = "changed.example"
 	servers[0] = netip.MustParseAddr("192.0.2.1")
-	if manager.corporateDNSDomains[0] != "exact.stepos.com" || manager.lastDNS[0] != netip.MustParseAddr("10.142.5.20") {
+	if manager.corporateDNSDomains[0] != "exact.org.example" || manager.lastDNS[0] != netip.MustParseAddr("10.0.5.20") {
 		t.Fatal("returned policy aliases manager state")
 	}
 }
@@ -222,7 +222,7 @@ func TestCompileConfigDerivesCorporateDomainScopeFromExplicitRules(t *testing.T)
 		"outbounds":[{"type":"direct","tag":"edge"}],
 		"route":{
 			"rules":[
-				{"domain_suffix":[".basemind.com"],"action":"route","outbound":"corp"},
+				{"domain_suffix":[".enterprise.example"],"action":"route","outbound":"corp"},
 				{"domain":["login.internal.example"],"action":"route","outbound":"corp"},
 				{"domain":["public.internal.example"],"action":"route","outbound":"direct"},
 				{"domain_suffix":[".google.com"],"action":"route","outbound":"edge"}
@@ -233,7 +233,7 @@ func TestCompileConfigDerivesCorporateDomainScopeFromExplicitRules(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := profile.SaveRulePlanAtomic(rulesPath, profile.RulePlan{
-		Prepend: []string{"DOMAIN-SUFFIX,stepfun-inc.com,CORP", "DOMAIN,i-oa.stepx.com,DIRECT"},
+		Prepend: []string{"DOMAIN-SUFFIX,affiliate.example,CORP", "DOMAIN,i-oa.tenant.example,DIRECT"},
 		Append:  []string{"DOMAIN,git.internal.example,CORP"},
 	}); err != nil {
 		t.Fatal(err)
@@ -250,10 +250,10 @@ func TestCompileConfigDerivesCorporateDomainScopeFromExplicitRules(t *testing.T)
 	if !reflect.DeepEqual(compiled.corporateExactDomains, []string{"login.internal.example", "git.internal.example"}) {
 		t.Fatalf("corporate exact domains = %v", compiled.corporateExactDomains)
 	}
-	if !reflect.DeepEqual(compiled.corporateDomainSuffixes, []string{"stepfun-inc.com", "basemind.com"}) {
+	if !reflect.DeepEqual(compiled.corporateDomainSuffixes, []string{"affiliate.example", "enterprise.example"}) {
 		t.Fatalf("corporate suffixes = %v", compiled.corporateDomainSuffixes)
 	}
-	if !reflect.DeepEqual(compiled.directExactDomains, []string{"i-oa.stepx.com", "public.internal.example"}) {
+	if !reflect.DeepEqual(compiled.directExactDomains, []string{"i-oa.tenant.example", "public.internal.example"}) {
 		t.Fatalf("direct exact domains = %v", compiled.directExactDomains)
 	}
 }

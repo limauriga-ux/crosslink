@@ -488,7 +488,7 @@ func OrganizationSuffixes(openVPNDomains, openVPNRemotes []string) []string {
 			return
 		}
 		// Every name contributes its registrable parent, so siblings such as
-		// t-stepos.com and stepos.com collapse into one company family instead
+		// t-org.example and org.example collapse into one company family instead
 		// of needing one rule per service.
 		if registrable, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
 			domain = registrable

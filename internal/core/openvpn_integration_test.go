@@ -69,7 +69,7 @@ func TestOpenVPNLoopbackLifecycle(t *testing.T) {
 	if !status.Active || status.ProfileName != clientProfile.Name || status.Server == "" || status.Network != "tcp" {
 		t.Fatalf("connected status = %+v", status)
 	}
-	if len(status.IPv4) != 1 || len(status.DNS) != 1 || status.DNS[0] != "10.140.1.88" {
+	if len(status.IPv4) != 1 || len(status.DNS) != 1 || status.DNS[0] != "10.0.1.88" {
 		t.Fatalf("pushed tunnel info = %+v", status)
 	}
 
@@ -117,7 +117,7 @@ func startLoopbackOpenVPNServer(t *testing.T, port uint16, caPEM, serverCertPEM,
 			"data_ciphers": []string{"AES-256-GCM"},
 			"push": map[string]any{
 				"routes":         []string{"10.20.0.0/16"},
-				"dns":            []string{"10.140.1.88"},
+				"dns":            []string{"10.0.1.88"},
 				"search_domains": []string{"corp.example"},
 			},
 		}},

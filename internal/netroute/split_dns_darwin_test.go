@@ -34,8 +34,8 @@ func useSplitDNSTestDir(t *testing.T) (string, *int) {
 
 func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
 	dir, flushes := useSplitDNSTestDir(t)
-	legacy := []byte("nameserver 10.140.1.88\nport 53\ntimeout 2\n")
-	if err := os.WriteFile(filepath.Join(dir, "stepos.com"), legacy, 0o644); err != nil {
+	legacy := []byte("nameserver 10.0.1.88\nport 53\ntimeout 2\n")
+	if err := os.WriteFile(filepath.Join(dir, "org.example"), legacy, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	custom := []byte("nameserver 192.0.2.53\n")
@@ -44,8 +44,8 @@ func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
 	}
 
 	policies := map[string][]netip.Addr{
-		".stepos.com.":    {netip.MustParseAddr("10.140.1.88")},
-		"stepfun-inc.com": {netip.MustParseAddr("10.142.5.21"), netip.MustParseAddr("10.142.5.20")},
+		".org.example.":     {netip.MustParseAddr("10.0.1.88")},
+		"affiliate.example": {netip.MustParseAddr("10.0.5.21"), netip.MustParseAddr("10.0.5.20")},
 	}
 	if err := SyncManagedSplitDNS(policies); err != nil {
 		t.Fatal(err)
@@ -53,11 +53,11 @@ func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
 	if *flushes != 1 {
 		t.Fatalf("flushes = %d, want 1", *flushes)
 	}
-	installed, err := os.ReadFile(filepath.Join(dir, "stepos.com"))
+	installed, err := os.ReadFile(filepath.Join(dir, "org.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(installed), splitDNSMarker) || !strings.Contains(string(installed), "nameserver 10.140.1.88") {
+	if !strings.HasPrefix(string(installed), splitDNSMarker) || !strings.Contains(string(installed), "nameserver 10.0.1.88") {
 		t.Fatalf("installed resolver = %q", installed)
 	}
 	if preserved, err := os.ReadFile(filepath.Join(dir, "custom.example")); err != nil || string(preserved) != string(custom) {
@@ -71,14 +71,14 @@ func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
 		t.Fatalf("unchanged policy flushed cache: %d", *flushes)
 	}
 
-	delete(policies, ".stepos.com.")
+	delete(policies, ".org.example.")
 	if err := SyncManagedSplitDNS(policies); err != nil {
 		t.Fatal(err)
 	}
 	if *flushes != 2 {
 		t.Fatalf("stale removal flushes = %d, want 2", *flushes)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "stepos.com")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "org.example")); !os.IsNotExist(err) {
 		t.Fatalf("stale managed resolver still exists: %v", err)
 	}
 	if preserved, err := os.ReadFile(filepath.Join(dir, "custom.example")); err != nil || string(preserved) != string(custom) {
@@ -91,8 +91,8 @@ func TestSyncManagedSplitDNSAdoptsLegacyAndRemovesOnlyOwnedFiles(t *testing.T) {
 // corporate DNS. Foreign resolver files must survive that sweep.
 func TestSyncManagedSplitDNSSweepsAllOwnedFilesForEmptyPolicy(t *testing.T) {
 	dir, flushes := useSplitDNSTestDir(t)
-	owned := []byte(splitDNSMarker + "nameserver 10.140.1.88\nport 53\ntimeout 2\n")
-	if err := os.WriteFile(filepath.Join(dir, "stepos.com"), owned, 0o644); err != nil {
+	owned := []byte(splitDNSMarker + "nameserver 10.0.1.88\nport 53\ntimeout 2\n")
+	if err := os.WriteFile(filepath.Join(dir, "org.example"), owned, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	foreign := []byte("nameserver 192.0.2.53\n")
@@ -103,7 +103,7 @@ func TestSyncManagedSplitDNSSweepsAllOwnedFilesForEmptyPolicy(t *testing.T) {
 	if err := SyncManagedSplitDNS(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "stepos.com")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "org.example")); !os.IsNotExist(err) {
 		t.Fatalf("stale managed resolver survived the sweep: %v", err)
 	}
 	if preserved, err := os.ReadFile(filepath.Join(dir, "custom.example")); err != nil || string(preserved) != string(foreign) {
@@ -160,12 +160,12 @@ func TestSyncManagedSplitDNSRetriesFailedCacheFlush(t *testing.T) {
 
 func TestSyncManagedSplitDNSRejectsConflictsSymlinksAndPublicSuffixes(t *testing.T) {
 	dir, flushes := useSplitDNSTestDir(t)
-	conflictPath := filepath.Join(dir, "stepos.com")
+	conflictPath := filepath.Join(dir, "org.example")
 	conflict := []byte("nameserver 192.0.2.53\n")
 	if err := os.WriteFile(conflictPath, conflict, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	policy := map[string][]netip.Addr{"stepos.com": {netip.MustParseAddr("10.140.1.88")}}
+	policy := map[string][]netip.Addr{"org.example": {netip.MustParseAddr("10.0.1.88")}}
 	if err := SyncManagedSplitDNS(policy); err == nil || !strings.Contains(err.Error(), "not managed") {
 		t.Fatalf("conflict error = %v", err)
 	}
@@ -191,8 +191,8 @@ func TestSyncManagedSplitDNSRejectsConflictsSymlinksAndPublicSuffixes(t *testing
 	}
 
 	mixed := map[string][]netip.Addr{
-		"cn":        {netip.MustParseAddr("114.114.114.114")},
-		"stepx.com": {netip.MustParseAddr("10.140.1.88")},
+		"cn":             {netip.MustParseAddr("114.114.114.114")},
+		"tenant.example": {netip.MustParseAddr("10.0.1.88")},
 	}
 	if err := SyncManagedSplitDNS(mixed); err != nil {
 		t.Fatalf("public suffix blocked sync: %v", err)
@@ -200,8 +200,8 @@ func TestSyncManagedSplitDNSRejectsConflictsSymlinksAndPublicSuffixes(t *testing
 	if _, err := os.Stat(filepath.Join(dir, "cn")); !os.IsNotExist(err) {
 		t.Fatalf("public suffix resolver installed: %v", err)
 	}
-	installed, err := os.ReadFile(filepath.Join(dir, "stepx.com"))
-	if err != nil || !strings.Contains(string(installed), "nameserver 10.140.1.88") {
+	installed, err := os.ReadFile(filepath.Join(dir, "tenant.example"))
+	if err != nil || !strings.Contains(string(installed), "nameserver 10.0.1.88") {
 		t.Fatalf("enterprise resolver = %q, err = %v", installed, err)
 	}
 }

@@ -144,7 +144,7 @@ func TestCompileDirectDNSRuleOverridesOpenVPNSuffix(t *testing.T) {
 	t.Setenv("HOME", dir)
 	rulesPath := filepath.Join(dir, "rules.json")
 	if err := profile.SaveRulePlanAtomic(rulesPath, profile.RulePlan{
-		Prepend: []string{"DOMAIN,i-oa.stepx.com,DIRECT"},
+		Prepend: []string{"DOMAIN,i-oa.tenant.example,DIRECT"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestCompileDirectDNSRuleOverridesOpenVPNSuffix(t *testing.T) {
 	cfg.Core.MixedPort = 0
 	cfg.DirectOutbound.Interface = "lo0"
 	openVPNProfile := openVPNCompileProfile(t)
-	openVPNProfile.Domains = []string{"stepx.com"}
+	openVPNProfile.Domains = []string{"tenant.example"}
 	compiled, err := compileConfigWithOpenVPN(cfg, &openVPNRuntimeConfig{profile: openVPNProfile})
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestCompileDirectDNSRuleOverridesOpenVPNSuffix(t *testing.T) {
 		t.Fatalf("DNS rules = %#v", dnsRules)
 	}
 	directRule := dnsRules[1].(map[string]any)
-	if directRule["server"] != domesticDNSTag || directRule["domain"].([]any)[0] != "i-oa.stepx.com" {
+	if directRule["server"] != domesticDNSTag || directRule["domain"].([]any)[0] != "i-oa.tenant.example" {
 		t.Fatalf("DIRECT DNS override = %#v", directRule)
 	}
 	if dnsRules[2].(map[string]any)["server"] != openvpnprofile.StaticDNSTag {
@@ -247,7 +247,7 @@ func TestOfflineOpenVPNRuleRoutesToBlockOutbound(t *testing.T) {
 func TestDisconnectOpenVPNKeepsStoppedCoreStopped(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.openVPN = &openVPNRuntimeConfig{profile: openVPNCompileProfile(t)}
-	manager.runtime.SetPublicAuthScope("ovpn.zyql.com", 0)
+	manager.runtime.SetPublicAuthScope("vpn.auth.example", 0)
 
 	if err := manager.DisconnectOpenVPN(); err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestDisconnectOpenVPNKeepsStoppedCoreStopped(t *testing.T) {
 	if manager.openVPN != nil || manager.instance != nil || manager.coreRunning.Load() {
 		t.Fatalf("disconnect started or retained core state: openvpn=%v instance=%v running=%v", manager.openVPN != nil, manager.instance != nil, manager.coreRunning.Load())
 	}
-	if manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
+	if manager.runtime.MatchPublicAuthDomain("vpn.auth.example") {
 		t.Fatal("disconnect retained OpenVPN authentication scope")
 	}
 }
@@ -263,19 +263,19 @@ func TestDisconnectOpenVPNKeepsStoppedCoreStopped(t *testing.T) {
 func TestStopCoreClearsOpenVPNChallengeAuthScope(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{
-		Remotes: []openvpnprofile.Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}},
-		Domains: []string{"zyql.com"},
+		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5", Port: 12294, Network: "tcp"}},
+		Domains: []string{"auth.example"},
 	}}
-	if err := manager.armOpenVPNChallengeLocked("challenge", "https://ovpn.zyql.com/oauth2/start", 0); err != nil {
+	if err := manager.armOpenVPNChallengeLocked("challenge", "https://vpn.auth.example/oauth2/start", 0); err != nil {
 		t.Fatal(err)
 	}
-	if !manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
+	if !manager.runtime.MatchPublicAuthDomain("vpn.auth.example") {
 		t.Fatal("armed challenge did not publish the authentication scope")
 	}
 	if err := manager.stopCoreLocked(); err != nil {
 		t.Fatal(err)
 	}
-	if manager.openVPNChallengeID != "" || manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
+	if manager.openVPNChallengeID != "" || manager.runtime.MatchPublicAuthDomain("vpn.auth.example") {
 		t.Fatal("stopped core retained authentication scope")
 	}
 }
@@ -283,16 +283,16 @@ func TestStopCoreClearsOpenVPNChallengeAuthScope(t *testing.T) {
 func TestArmOpenVPNChallengePublishesNarrowestTrustedScope(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{
-		Remotes: []openvpnprofile.Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}},
-		Domains: []string{"zyql.com"},
+		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5", Port: 12294, Network: "tcp"}},
+		Domains: []string{"auth.example"},
 	}}
-	if err := manager.armOpenVPNChallengeLocked("challenge", "https://ovpn.zyql.com/oauth2/start", 0); err != nil {
+	if err := manager.armOpenVPNChallengeLocked("challenge", "https://vpn.auth.example/oauth2/start", 0); err != nil {
 		t.Fatal(err)
 	}
-	if !manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") || !manager.runtime.MatchPublicAuthDomain("login.zyql.com") {
+	if !manager.runtime.MatchPublicAuthDomain("vpn.auth.example") || !manager.runtime.MatchPublicAuthDomain("login.auth.example") {
 		t.Fatal("authentication scope did not cover the managed enterprise suffix")
 	}
-	if manager.runtime.MatchPublicAuthDomain("zyql.com.evil.example") || manager.runtime.MatchPublicAuthDomain("login.microsoftonline.com") {
+	if manager.runtime.MatchPublicAuthDomain("auth.example.evil.example") || manager.runtime.MatchPublicAuthDomain("login.microsoftonline.com") {
 		t.Fatal("authentication scope widened beyond the managed enterprise")
 	}
 	if err := manager.armOpenVPNChallengeLocked("challenge", "https://evil.example/oauth2/start", 0); err == nil {
@@ -309,13 +309,13 @@ func TestMergeOpenVPNStatusCopiesChallengeAndTunnelInfo(t *testing.T) {
 		TunnelInfo: &adapter.OpenVPNTunnelInfo{
 			Server: "vpn.example.com:443", Network: "tcp", Cipher: "AES-256-GCM",
 			IPv4: []netip.Prefix{netip.MustParsePrefix("10.8.0.2/24")},
-			DNS:  []netip.Addr{netip.MustParseAddr("10.140.1.88")}, MTU: 1400, ConnectedSince: connected,
+			DNS:  []netip.Addr{netip.MustParseAddr("10.0.1.88")}, MTU: 1400, ConnectedSince: connected,
 		},
 	})
 	if result.State != adapter.OpenVPNStateAuthPending || result.Challenge == nil || result.Challenge.ID != "challenge" || result.Challenge.Deadline != deadline.Unix() {
 		t.Fatalf("challenge status = %+v", result)
 	}
-	if result.Server != "vpn.example.com:443" || len(result.IPv4) != 1 || result.IPv4[0] != "10.8.0.2/24" || len(result.DNS) != 1 || result.DNS[0] != "10.140.1.88" || result.ConnectedAt != connected.Unix() {
+	if result.Server != "vpn.example.com:443" || len(result.IPv4) != 1 || result.IPv4[0] != "10.8.0.2/24" || len(result.DNS) != 1 || result.DNS[0] != "10.0.1.88" || result.ConnectedAt != connected.Unix() {
 		t.Fatalf("tunnel status = %+v", result)
 	}
 }
@@ -323,22 +323,22 @@ func TestMergeOpenVPNStatusCopiesChallengeAndTunnelInfo(t *testing.T) {
 func TestFinalizeOpenVPNStatusDoesNotArmScopeWithoutExplicitPrepare(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{
-		Remotes: []openvpnprofile.Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}},
-		Domains: []string{"zyql.com"},
+		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5", Port: 12294, Network: "tcp"}},
+		Domains: []string{"auth.example"},
 	}}
 	before := manager.runtime.DNSEnvironment()
 	challengeStatus := OpenVPNStatus{
 		State: adapter.OpenVPNStateAuthPending,
 		Challenge: &OpenVPNChallenge{
 			ID: "challenge", Kind: "open-url",
-			URL: "https://ovpn.zyql.com/oauth2/start?state=x",
+			URL: "https://vpn.auth.example/oauth2/start?state=x",
 		},
 	}
 	status := manager.finalizeOpenVPNStatus(challengeStatus)
 	if !status.Challenge.URLAllowed {
 		t.Fatalf("finalized challenge = %+v", status.Challenge)
 	}
-	if manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
+	if manager.runtime.MatchPublicAuthDomain("vpn.auth.example") {
 		t.Fatal("status poll armed the authentication scope without an explicit prepare")
 	}
 	if after := manager.runtime.DNSEnvironment(); !reflect.DeepEqual(before, after) {
@@ -350,7 +350,7 @@ func TestFinalizeOpenVPNStatusDoesNotArmScopeWithoutExplicitPrepare(t *testing.T
 	}
 	armed := manager.runtime.DNSEnvironment()
 	manager.finalizeOpenVPNStatus(challengeStatus)
-	if !manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
+	if !manager.runtime.MatchPublicAuthDomain("vpn.auth.example") {
 		t.Fatal("status poll discarded an armed authentication scope")
 	}
 	if after := manager.runtime.DNSEnvironment(); !reflect.DeepEqual(armed, after) {
@@ -358,7 +358,7 @@ func TestFinalizeOpenVPNStatusDoesNotArmScopeWithoutExplicitPrepare(t *testing.T
 	}
 
 	manager.finalizeOpenVPNStatus(OpenVPNStatus{State: adapter.OpenVPNStateConnected})
-	if manager.runtime.MatchPublicAuthDomain("ovpn.zyql.com") {
+	if manager.runtime.MatchPublicAuthDomain("vpn.auth.example") {
 		t.Fatal("completed challenge retained the authentication scope")
 	}
 	if after := manager.runtime.DNSEnvironment(); reflect.DeepEqual(armed, after) {
@@ -369,27 +369,27 @@ func TestFinalizeOpenVPNStatusDoesNotArmScopeWithoutExplicitPrepare(t *testing.T
 func TestFinalizeOpenVPNStatusKeepsGraceScopeWhenChallengeChanges(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{
-		Remotes: []openvpnprofile.Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}},
-		Domains: []string{"zyql.com"},
+		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5", Port: 12294, Network: "tcp"}},
+		Domains: []string{"auth.example"},
 	}}
-	if err := manager.armOpenVPNChallengeLocked("old", "https://ovpn.zyql.com/oauth2/start", time.Now().Add(time.Minute).Unix()); err != nil {
+	if err := manager.armOpenVPNChallengeLocked("old", "https://vpn.auth.example/oauth2/start", time.Now().Add(time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	status := manager.finalizeOpenVPNStatus(OpenVPNStatus{
 		State: adapter.OpenVPNStateAuthPending,
 		Challenge: &OpenVPNChallenge{
 			ID: "new", Kind: "open-url",
-			URL: "https://ovpn.zyql.com/oauth2/start?state=y",
+			URL: "https://vpn.auth.example/oauth2/start?state=y",
 		},
 	})
 	if !status.Challenge.URLAllowed {
 		t.Fatal("trusted replacement challenge lost ownership result")
 	}
-	if manager.openVPNChallengeID != "" || manager.openVPNChallengeGraceID != "new" || !manager.runtime.MatchPublicAuthDomain("sso.zyql.com") {
+	if manager.openVPNChallengeID != "" || manager.openVPNChallengeGraceID != "new" || !manager.runtime.MatchPublicAuthDomain("sso.auth.example") {
 		t.Fatal("replacement challenge did not retain one trusted grace scope")
 	}
 	manager.finalizeOpenVPNStatus(OpenVPNStatus{State: adapter.OpenVPNStateConnected})
-	if manager.openVPNChallengeGraceID != "" || manager.runtime.MatchPublicAuthDomain("sso.zyql.com") {
+	if manager.openVPNChallengeGraceID != "" || manager.runtime.MatchPublicAuthDomain("sso.auth.example") {
 		t.Fatal("connected endpoint retained replacement challenge grace scope")
 	}
 }
@@ -397,24 +397,24 @@ func TestFinalizeOpenVPNStatusKeepsGraceScopeWhenChallengeChanges(t *testing.T) 
 func TestFinalizeOpenVPNStatusKeepsBoundedScopeForExpiredChallenge(t *testing.T) {
 	manager := New(appconfig.DefaultConfig())
 	manager.openVPN = &openVPNRuntimeConfig{profile: openvpnprofile.Profile{
-		Remotes: []openvpnprofile.Remote{{Server: "139.224.48.137", Port: 12294, Network: "tcp"}},
-		Domains: []string{"zyql.com"},
+		Remotes: []openvpnprofile.Remote{{Server: "203.0.113.5", Port: 12294, Network: "tcp"}},
+		Domains: []string{"auth.example"},
 	}}
 	expiredAt := time.Now().Add(-time.Second).Unix()
-	if err := manager.armOpenVPNChallengeLocked("expired", "https://ovpn.zyql.com/oauth2/start", expiredAt); err != nil {
+	if err := manager.armOpenVPNChallengeLocked("expired", "https://vpn.auth.example/oauth2/start", expiredAt); err != nil {
 		t.Fatal(err)
 	}
 	status := manager.finalizeOpenVPNStatus(OpenVPNStatus{
 		State: adapter.OpenVPNStateAuthPending,
 		Challenge: &OpenVPNChallenge{
 			ID: "expired", Kind: "open-url", Deadline: expiredAt,
-			URL: "https://ovpn.zyql.com/oauth2/start?state=x",
+			URL: "https://vpn.auth.example/oauth2/start?state=x",
 		},
 	})
 	if !status.Challenge.URLAllowed {
 		t.Fatal("trusted but expired challenge lost ownership result")
 	}
-	if manager.openVPNChallengeID != "" || manager.openVPNChallengeGraceID != "expired" || !manager.runtime.MatchPublicAuthDomain("sso.zyql.com") {
+	if manager.openVPNChallengeID != "" || manager.openVPNChallengeGraceID != "expired" || !manager.runtime.MatchPublicAuthDomain("sso.auth.example") {
 		t.Fatal("expired challenge did not retain one trusted grace scope")
 	}
 	manager.finalizeOpenVPNStatus(status)
@@ -422,7 +422,7 @@ func TestFinalizeOpenVPNStatusKeepsBoundedScopeForExpiredChallenge(t *testing.T)
 		t.Fatal("repeated expired status changed the grace generation")
 	}
 	manager.finalizeOpenVPNStatus(OpenVPNStatus{State: adapter.OpenVPNStateConnected})
-	if manager.openVPNChallengeGraceID != "" || manager.runtime.MatchPublicAuthDomain("sso.zyql.com") {
+	if manager.openVPNChallengeGraceID != "" || manager.runtime.MatchPublicAuthDomain("sso.auth.example") {
 		t.Fatal("connected endpoint retained expired challenge grace scope")
 	}
 }
@@ -475,24 +475,24 @@ func TestConnectOpenVPNSurvivesSelectedPublicProbeFailure(t *testing.T) {
 
 func TestCompileOpenVPNDNSPolicyUsesExplicitDomainsAndAllTunnelResolvers(t *testing.T) {
 	profile := openvpnprofile.Profile{
-		Domains:    []string{"stepos.com", "zyql.com"},
-		DNSServers: []string{" 10.140.1.88 ", "invalid", "::ffff:10.140.1.88"},
+		Domains:    []string{"org.example", "auth.example"},
+		DNSServers: []string{" 10.0.1.88 ", "invalid", "::ffff:10.0.1.88"},
 	}
 	status := adapter.OpenVPNStatus{
 		State: adapter.OpenVPNStateConnected,
 		TunnelInfo: &adapter.OpenVPNTunnelInfo{DNS: []netip.Addr{
-			netip.MustParseAddr("10.142.5.20"),
-			netip.MustParseAddr("10.140.1.88"),
+			netip.MustParseAddr("10.0.5.20"),
+			netip.MustParseAddr("10.0.1.88"),
 		}},
 	}
 	domains, servers, active := compileOpenVPNDNSPolicy(profile, status)
 	if !active {
 		t.Fatal("connected policy is inactive")
 	}
-	if want := []string{"stepos.com", "zyql.com"}; !reflect.DeepEqual(domains, want) {
+	if want := []string{"org.example", "auth.example"}; !reflect.DeepEqual(domains, want) {
 		t.Fatalf("domains = %v, want %v", domains, want)
 	}
-	if want := []netip.Addr{netip.MustParseAddr("10.140.1.88"), netip.MustParseAddr("10.142.5.20")}; !reflect.DeepEqual(servers, want) {
+	if want := []netip.Addr{netip.MustParseAddr("10.0.1.88"), netip.MustParseAddr("10.0.5.20")}; !reflect.DeepEqual(servers, want) {
 		t.Fatalf("servers = %v, want %v", servers, want)
 	}
 	status.State = adapter.OpenVPNStateConnecting
@@ -508,7 +508,7 @@ func openVPNCompileProfile(t *testing.T) openvpnprofile.Profile {
 	profile.Remotes = []openvpnprofile.Remote{{Server: "127.0.0.1", Port: freeOpenVPNTestPort(t), Network: "tcp"}}
 	profile.RouteNoPull = true
 	profile.Routes = []string{"10.20.0.0/16"}
-	profile.DNSServers = []string{"10.140.1.88"}
+	profile.DNSServers = []string{"10.0.1.88"}
 	profile.Domains = []string{"corp.example"}
 	return profile
 }

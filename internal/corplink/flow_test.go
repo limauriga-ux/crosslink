@@ -37,7 +37,7 @@ func newMockCorplinkServer(t *testing.T, domainFn func() string, loginOrders, lo
 				"login_orders":           loginOrders,
 				"login_account":          loginAccount,
 				"scan_code_login_enable": scanEnabled,
-				"scan_code_tps":          []string{"feisian", "lark"},
+				"scan_code_tps":          []string{"mobile_auth", "lark"},
 			},
 		})
 	})
@@ -50,7 +50,7 @@ func TestDiscoverAndLoginMethods(t *testing.T) {
 	var serverURL string
 	ts := newMockCorplinkServer(t,
 		func() string { return serverURL },
-		[]string{"feilian", "lark"},
+		[]string{"mobile_auth", "lark"},
 		[]string{"email", "mobile"},
 		true,
 	)
@@ -98,7 +98,7 @@ func TestLoginMethodsOnlyEmail(t *testing.T) {
 	var serverURL string
 	ts := newMockCorplinkServer(t,
 		func() string { return serverURL },
-		[]string{"feilian"},
+		[]string{"mobile_auth"},
 		[]string{"email"},
 		false,
 	)

@@ -119,6 +119,37 @@ func TestRuntimeCorporateDomainScopeRejectsPublicClaims(t *testing.T) {
 	}
 }
 
+func TestRuntimeDirectScopeOverridesCorporateClaim(t *testing.T) {
+	runtime := NewRuntime()
+	runtime.SetCorporateDomainScope(nil, []string{"basemind.com"})
+	runtime.SetDirectDomainScope([]string{"feilian.basemind.com"})
+	runtime.UpdateRoutes([]string{"10.42.0.0/16"}, nil, nil, false)
+
+	if runtime.MatchDomain("feilian.basemind.com") {
+		t.Fatal("explicit DIRECT exact domain leaked into corporate routing")
+	}
+	if runtime.MatchCorporateDomain("feilian.basemind.com") {
+		t.Fatal("explicit DIRECT exact domain leaked into corporate DNS")
+	}
+	if !runtime.MatchDomain("git.basemind.com") || !runtime.MatchCorporateDomain("git.basemind.com") {
+		t.Fatal("direct exact override widened to sibling corporate domains")
+	}
+	endpoint := &Endpoint{runtime: runtime}
+	if endpoint.PreferredDomain(nil, "feilian.basemind.com") {
+		t.Fatal("corporate endpoint still preferred DIRECT exact domain")
+	}
+	if !endpoint.PreferredDomain(nil, "git.basemind.com") {
+		t.Fatal("corporate endpoint lost unrelated sibling domain")
+	}
+	transport := &DNSTransport{runtime: runtime}
+	if transport.PreferredDomain("feilian.basemind.com") {
+		t.Fatal("corporate DNS still preferred DIRECT exact domain")
+	}
+	if !transport.PreferredDomain("git.basemind.com") {
+		t.Fatal("corporate DNS lost unrelated sibling domain")
+	}
+}
+
 func TestRuntimePublicAuthScopeIsSuffixBoundedAndAdvancesEnvironment(t *testing.T) {
 	runtime := NewRuntime()
 	runtime.UpdateRoutes(nil, []string{"zyql.com"}, nil, false)

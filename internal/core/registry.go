@@ -75,6 +75,7 @@ func newRegistries(runtime *corpendpoint.Runtime) registries {
 	openvpn.RegisterDNSTransport(dnsRegistry)
 	openvpnprofile.RegisterStaticDNSTransport(dnsRegistry)
 	corpendpoint.RegisterDNSTransport(dnsRegistry, runtime)
+	corpendpoint.RegisterFallbackDNSTransport(dnsRegistry, runtime)
 
 	return registries{
 		inbound:     inboundRegistry,

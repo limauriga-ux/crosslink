@@ -3,6 +3,7 @@ package corpendpoint
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -153,5 +154,168 @@ func TestCorporateDNSMuxDeclaresProxyDoHDependencies(t *testing.T) {
 	dependencies[0] = "mutated"
 	if transport.publicTags[0] != "doh-a" {
 		t.Fatal("Dependencies exposed internal slice")
+	}
+}
+
+func queryFor(name string, qtype uint16) *mdns.Msg {
+	query := new(mdns.Msg)
+	query.SetQuestion(name, qtype)
+	return query
+}
+
+func replyWithA(query *mdns.Msg, name, address string) *mdns.Msg {
+	response := new(mdns.Msg)
+	response.SetReply(query)
+	response.Answer = append(response.Answer, &mdns.A{
+		Hdr: mdns.RR_Header{Name: name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
+		A:   net.ParseIP(address).To4(),
+	})
+	return response
+}
+
+func nxdomainFor(query *mdns.Msg) *mdns.Msg {
+	response := new(mdns.Msg)
+	response.SetRcode(query, mdns.RcodeNameError)
+	return response
+}
+
+func TestPublicDNSLocalFallbackOnNXDOMAINPrivateAnswer(t *testing.T) {
+	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	publicResponse := nxdomainFor(query)
+	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	public := &fakeDNSTransport{tag: "public", response: publicResponse}
+	local := &fakeDNSTransport{tag: "local", response: localResponse}
+	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+
+	got, err := transport.Exchange(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != localResponse || public.calls != 1 || local.calls != 1 {
+		t.Fatalf("response=%p calls=%d/%d", got, public.calls, local.calls)
+	}
+}
+
+func TestPublicDNSLocalFallbackRejectsUnsafeAddresses(t *testing.T) {
+	for _, address := range []string{"127.0.0.1", "169.254.169.254", "93.184.216.34"} {
+		query := queryFor("missing.example.", mdns.TypeA)
+		publicResponse := nxdomainFor(query)
+		localResponse := replyWithA(query, "missing.example.", address)
+		public := &fakeDNSTransport{tag: "public", response: publicResponse}
+		local := &fakeDNSTransport{tag: "local", response: localResponse}
+		transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+		got, err := transport.Exchange(context.Background(), query)
+		if err != nil {
+			t.Fatalf("%s: %v", address, err)
+		}
+		if got != publicResponse {
+			t.Fatalf("%s: adopted local response %#v", address, got)
+		}
+	}
+}
+
+func TestPublicDNSLocalFallbackAdoptsNODATAForInternalName(t *testing.T) {
+	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeHTTPS)
+	publicResponse := nxdomainFor(query)
+	localResponse := new(mdns.Msg)
+	localResponse.SetReply(query)
+	public := &fakeDNSTransport{tag: "public", response: publicResponse}
+	local := &fakeDNSTransport{tag: "local", response: localResponse}
+	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+
+	got, err := transport.Exchange(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != localResponse || got.Rcode != mdns.RcodeSuccess {
+		t.Fatalf("response=%#v, want local NOERROR/NODATA", got)
+	}
+}
+
+func TestPublicDNSLocalFallbackRejectsPublicSVCBHint(t *testing.T) {
+	query := queryFor("missing.example.", mdns.TypeHTTPS)
+	publicResponse := nxdomainFor(query)
+	localResponse := new(mdns.Msg)
+	localResponse.SetReply(query)
+	https := &mdns.HTTPS{}
+	https.Hdr = mdns.RR_Header{Name: "missing.example.", Rrtype: mdns.TypeHTTPS, Class: mdns.ClassINET, Ttl: 60}
+	https.Value = []mdns.SVCBKeyValue{&mdns.SVCBIPv4Hint{Hint: []net.IP{net.ParseIP("1.1.1.1").To4()}}}
+	localResponse.Answer = append(localResponse.Answer, https)
+	public := &fakeDNSTransport{tag: "public", response: publicResponse}
+	local := &fakeDNSTransport{tag: "local", response: localResponse}
+	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+
+	got, err := transport.Exchange(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != publicResponse {
+		t.Fatalf("adopted local HTTPS record with public hint: %#v", got)
+	}
+}
+
+func TestPublicDNSLocalFallbackOnAddressNODATA(t *testing.T) {
+	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	publicResponse := new(mdns.Msg)
+	publicResponse.SetReply(query)
+	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	public := &fakeDNSTransport{tag: "public", response: publicResponse}
+	local := &fakeDNSTransport{tag: "local", response: localResponse}
+	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+
+	got, err := transport.Exchange(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != localResponse {
+		t.Fatalf("response=%#v, want local private answer", got)
+	}
+}
+
+func TestPublicDNSDoesNotFallbackOnPublicError(t *testing.T) {
+	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	publicErr := errors.New("proxy DoH exchange: timeout")
+	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	public := &fakeDNSTransport{tag: "public", err: publicErr}
+	local := &fakeDNSTransport{tag: "local", response: localResponse}
+	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+
+	if _, err := transport.Exchange(context.Background(), query); !errors.Is(err, publicErr) {
+		t.Fatalf("error = %v, want public error", err)
+	}
+	if local.calls != 0 {
+		t.Fatalf("local fallback queried %d times after public failure", local.calls)
+	}
+}
+
+func TestPublicDNSDoesNotFallbackOnPublicAnswer(t *testing.T) {
+	query := queryFor("example.com.", mdns.TypeA)
+	publicResponse := replyWithA(query, "example.com.", "93.184.216.34")
+	public := &fakeDNSTransport{tag: "public", response: publicResponse}
+	local := &fakeDNSTransport{tag: "local"}
+	transport := &DNSTransport{runtime: NewRuntime(), publicTransports: []adapter.DNSTransport{public}, localFallback: local}
+
+	got, err := transport.Exchange(context.Background(), query)
+	if err != nil || got != publicResponse || local.calls != 0 {
+		t.Fatalf("response=%p local.calls=%d err=%v", got, local.calls, err)
+	}
+}
+
+func TestFallbackDNSTransportUsesRuntimeLocalResolver(t *testing.T) {
+	query := queryFor("mp.z01.normandyfunc.com.", mdns.TypeA)
+	publicResponse := nxdomainFor(query)
+	localResponse := replyWithA(query, "mp.z01.normandyfunc.com.", "10.148.8.34")
+	public := &fakeDNSTransport{tag: "primary", response: publicResponse}
+	local := &fakeDNSTransport{tag: "local", response: localResponse}
+	runtime := NewRuntime()
+	runtime.SetLocalDNSResolver(local)
+	transport := &FallbackDNSTransport{tag: "fallback", runtime: runtime, primary: public}
+
+	got, err := transport.Exchange(context.Background(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != localResponse || public.calls != 1 || local.calls != 1 {
+		t.Fatalf("response=%p calls=%d/%d", got, public.calls, local.calls)
 	}
 }

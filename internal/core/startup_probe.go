@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
 	M "github.com/sagernet/sing/common/metadata"
@@ -166,9 +167,29 @@ func lookupStartupHostWithTransport(ctx context.Context, dnsRouter adapter.DNSRo
 	}
 	lookupCtx, lookupCancel := context.WithTimeout(ctx, timeout)
 	defer lookupCancel()
-	return dnsRouter.Lookup(lookupCtx, startupProbeHost, adapter.DNSQueryOptions{
+	addresses, err := dnsRouter.Lookup(lookupCtx, startupProbeHost, adapter.DNSQueryOptions{
 		Transport:    transport,
 		Strategy:     C.DomainStrategyIPv4Only,
 		DisableCache: disableCache,
 	})
+	if err != nil {
+		return nil, err
+	}
+	// The startup probe proves the public DNS path, not a local split-horizon
+	// answer. Never let a private fallback satisfy it.
+	public := make([]netip.Addr, 0, len(addresses))
+	for _, address := range addresses {
+		if !address.IsValid() {
+			continue
+		}
+		address = address.Unmap()
+		if !address.IsGlobalUnicast() {
+			continue
+		}
+		if corpendpoint.IsNonPublicSplitPrefix(netip.PrefixFrom(address, address.BitLen())) {
+			continue
+		}
+		public = append(public, address)
+	}
+	return public, nil
 }

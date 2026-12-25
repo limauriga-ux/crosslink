@@ -157,3 +157,14 @@ func TestProbeDNSPathRejectsEmptyAnswer(t *testing.T) {
 		t.Fatalf("empty DNS answer error = %v", err)
 	}
 }
+
+func TestProbeDNSPathRejectsPrivateSplitHorizonAnswer(t *testing.T) {
+	manager, _ := newStartupProbeManager()
+	router := &startupProbeRouter{lookup: func(context.Context, adapter.DNSTransport) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.148.8.34")}, nil
+	}}
+	err := probeDNSPath(context.Background(), nil, manager, router)
+	if err == nil || !strings.Contains(err.Error(), "returned no addresses") {
+		t.Fatalf("private DNS answer was accepted by startup probe: %v", err)
+	}
+}

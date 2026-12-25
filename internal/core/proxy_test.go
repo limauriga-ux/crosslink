@@ -91,6 +91,68 @@ func TestProxyGroupsAndSelection(t *testing.T) {
 	}
 }
 
+func TestStartCoreAppliesDirectDomainOverride(t *testing.T) {
+	profilePath := filepath.Join(t.TempDir(), "proxy.json")
+	content := []byte(`{
+		"outbounds":[
+			{"type":"direct","tag":"edge"}
+		],
+		"route":{
+			"rules":[
+				{"domain":["feilian.basemind.com"],"outbound":"direct"},
+				{"domain_suffix":["wide.basemind.com"],"outbound":"direct"},
+				{"domain_suffix":[".basemind.com"],"outbound":"corp"}
+			],
+			"final":"edge"
+		}
+	}`)
+	if err := os.WriteFile(profilePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := appconfig.DefaultConfig()
+	cfg.Core.Profile = profilePath
+	cfg.Core.Rules = ""
+	cfg.Core.DomesticDirect = false
+	cfg.Core.TUNEnabled = false
+	cfg.Core.MixedPort = 0
+	cfg.Core.StateFile = filepath.Join(t.TempDir(), "proxy-state.json")
+	manager := New(cfg)
+	manager.lifecycleMu.Lock()
+	err := manager.startCoreLocked()
+	manager.lifecycleMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Disconnect()
+
+	if manager.runtime.MatchDomain("feilian.basemind.com") || manager.runtime.MatchCorporateDomain("feilian.basemind.com") {
+		t.Fatal("manager did not apply explicit DIRECT override for control server")
+	}
+	if !manager.runtime.MatchDomain("git.basemind.com") || !manager.runtime.MatchCorporateDomain("git.basemind.com") {
+		t.Fatal("manager dropped unrelated corporate suffix")
+	}
+	if !manager.runtime.MatchDomain("www.wide.basemind.com") || !manager.runtime.MatchCorporateDomain("www.wide.basemind.com") {
+		t.Fatal("direct domain-suffix rule carved out a corporate suffix")
+	}
+	directDomains, _, active := manager.DirectDNSPolicy()
+	if !active {
+		t.Fatal("explicit DIRECT exact DNS policy is inactive")
+	}
+	hasFeilian := false
+	for _, domain := range directDomains {
+		switch domain {
+		case "feilian.basemind.com":
+			hasFeilian = true
+		case "wide.basemind.com":
+			t.Fatal("direct domain-suffix rule entered split DNS policy")
+		}
+	}
+	if !hasFeilian {
+		t.Fatal("explicit DIRECT exact domain missing from split DNS policy")
+	}
+}
+
 func TestURLTestProxyGroupRecordsDelay(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.WriteHeader(http.StatusNoContent)

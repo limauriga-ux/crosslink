@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	bootstrapDNSTag    = "crosslink-bootstrap-dns"
-	domesticDNSTag     = "crosslink-domestic-doh"
-	domesticDoHURL     = "https://dns.alidns.com/dns-query"
-	publicDNSTagPrefix = "crosslink-public-doh-"
+	bootstrapDNSTag      = "crosslink-bootstrap-dns"
+	domesticDNSTag       = "crosslink-domestic-doh"
+	domesticDirectDNSTag = "crosslink-domestic-doh-upstream"
+	domesticDoHURL       = "https://dns.alidns.com/dns-query"
+	publicDNSTagPrefix   = "crosslink-public-doh-"
 )
 
 var detectPhysicalInterface = func() (string, error) {
@@ -78,9 +79,14 @@ func buildDNSServers(values []string, publicOutbounds []string, directInterface 
 		"server_port":    port,
 		"bind_interface": directInterface,
 	}
-	domestic, err := dohServerOptions(domesticDoHURL, domesticDNSTag, "", directInterface, "")
+	domesticUpstream, err := dohServerOptions(domesticDoHURL, domesticDirectDNSTag, "", directInterface, "")
 	if err != nil {
 		return nil, fmt.Errorf("domestic DoH: %w", err)
+	}
+	domestic := map[string]any{
+		"type":    corpendpoint.FallbackDNSType,
+		"tag":     domesticDNSTag,
+		"primary": domesticDirectDNSTag,
 	}
 	servers := []any{
 		map[string]any{
@@ -90,6 +96,7 @@ func buildDNSServers(values []string, publicOutbounds []string, directInterface 
 		},
 		bootstrap,
 		domestic,
+		domesticUpstream,
 	}
 	servers = append(servers, publicServers...)
 	return servers, nil

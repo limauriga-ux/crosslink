@@ -435,13 +435,19 @@ func (m *Manager) startCoreLocked() (startErr error) {
 		return err
 	}
 	m.runtime.SetCorporateDomainScope(compiled.corporateExactDomains, compiled.corporateDomainSuffixes)
+	m.runtime.SetDirectDomainScope(compiled.directExactDomains)
 	m.corporateDNSDomains = append(append([]string(nil), compiled.corporateExactDomains...), compiled.corporateDomainSuffixes...)
-	m.directDNSDomains = append(append([]string(nil), compiled.directExactDomains...), compiled.directDomainSuffixes...)
+	// Only exact DIRECT names may override broader enterprise split-DNS
+	// suffixes; a DIRECT domain-suffix rule must not carve out corporate DNS.
+	m.directDNSDomains = append([]string(nil), compiled.directExactDomains...)
 	m.directDNSServers = publicResolverAddresses()
 	m.dnsEgressOutbounds = append([]string(nil), compiled.dnsEgressOutbounds...)
 	if m.lastValid {
 		m.runtime.UpdateRoutes(m.lastRoutes, m.lastDomains, m.lastDNS, false)
 	}
+	// Local split-horizon fallback reads the current physical interface each
+	// refresh; only an explicitly configured interface pins it.
+	m.runtime.SetLocalDNSResolver(newLocalDNSResolver(m.cfg.DirectOutbound.Interface))
 
 	registries := newRegistries(m.runtime)
 	ctx, cancel := context.WithCancel(context.Background())

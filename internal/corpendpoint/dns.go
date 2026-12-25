@@ -28,6 +28,7 @@ type DNSTransport struct {
 	ctx              context.Context
 	publicTags       []string
 	publicTransports []adapter.DNSTransport
+	localFallback    LocalDNSResolver
 	publicAccess     sync.Mutex
 	publicPreferred  int
 }
@@ -59,10 +60,28 @@ func (t *DNSTransport) Dependencies() []string {
 // multiplexes corporate and public answers, so the route-policy epoch must
 // separate answers across reconnects, mode changes, and pushed DNS updates.
 func (t *DNSTransport) Environment() []string {
-	if t.runtime == nil {
-		return nil
+	var environment []string
+	if t.runtime != nil {
+		environment = append(environment, t.runtime.DNSEnvironment()...)
 	}
-	return t.runtime.DNSEnvironment()
+	if local := t.localResolver(); local != nil {
+		if provider, ok := local.(interface{ Environment() []string }); ok {
+			for _, entry := range provider.Environment() {
+				environment = append(environment, "local-dns:"+entry)
+			}
+		}
+	}
+	return environment
+}
+
+func (t *DNSTransport) localResolver() LocalDNSResolver {
+	if t.localFallback != nil {
+		return t.localFallback
+	}
+	if t.runtime != nil {
+		return t.runtime.LocalDNSResolver()
+	}
+	return nil
 }
 func (t *DNSTransport) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 	if stage != adapter.StartStateStart {
@@ -81,6 +100,9 @@ func (t *DNSTransport) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 		transports = append(transports, transport)
 	}
 	t.publicTransports = transports
+	if t.localFallback == nil && t.runtime != nil {
+		t.localFallback = t.runtime.LocalDNSResolver()
+	}
 	return nil
 }
 func (t *DNSTransport) Reset() {
@@ -90,6 +112,9 @@ func (t *DNSTransport) Reset() {
 	t.publicAccess.Unlock()
 	for _, transport := range transports {
 		transport.Reset()
+	}
+	if local, ok := t.localResolver().(interface{ Reset() }); ok {
+		local.Reset()
 	}
 }
 
@@ -108,7 +133,7 @@ func (t *DNSTransport) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.M
 	if t.runtime.MatchCorporateDomain(name) {
 		return t.exchangeCorporate(ctx, message)
 	}
-	return t.exchangePublic(ctx, message)
+	return exchangeWithLocalFallback(ctx, t.localResolver(), t.exchangePublic, message)
 }
 
 func (t *DNSTransport) ExchangeAsync(ctx context.Context, message *mdns.Msg, callback func(response *mdns.Msg, err error)) {

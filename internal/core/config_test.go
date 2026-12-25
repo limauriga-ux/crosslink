@@ -48,14 +48,14 @@ func TestCompileConfigOwnsSystemLayers(t *testing.T) {
 	if len(options.Outbounds) != 3 || options.Outbounds[0].Tag != directTag || options.Outbounds[1].Tag != profile.OpenVPNTargetTag || options.Outbounds[1].Type != "block" || options.Outbounds[2].Tag != corpendpoint.PublicAuthOutboundTag {
 		t.Fatalf("outbounds = %#v", options.Outbounds)
 	}
-	if options.DNS == nil || len(options.DNS.Servers) != 5 {
+	if options.DNS == nil || len(options.DNS.Servers) != 6 {
 		t.Fatalf("dns = %#v", options.DNS)
 	}
 	tags := make(map[string]bool, len(options.DNS.Servers))
 	for _, server := range options.DNS.Servers {
 		tags[server.Tag] = true
 	}
-	if !tags[dnsTransportTag] || !tags[bootstrapDNSTag] || !tags[domesticDNSTag] || !tags[publicDNSTagPrefix+"1-1"] || !tags[publicDNSTagPrefix+"2-1"] {
+	if !tags[dnsTransportTag] || !tags[bootstrapDNSTag] || !tags[domesticDNSTag] || !tags[domesticDirectDNSTag] || !tags[publicDNSTagPrefix+"1-1"] || !tags[publicDNSTagPrefix+"2-1"] {
 		t.Fatalf("DNS tags = %#v", tags)
 	}
 	rawRoot, err := singjson.UnmarshalExtended[map[string]any](compiled.content)

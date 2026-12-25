@@ -150,18 +150,36 @@ type Runtime struct {
 	publicAuth           atomic.Pointer[publicAuthSnapshot]
 	openVPNClaims        atomic.Pointer[openVPNClaimSnapshot]
 	corporateDomainScope atomic.Pointer[corporateDomainScopeSnapshot]
+	directDomainScope    atomic.Pointer[corporateDomainScopeSnapshot]
 	// autoAccept holds server-pushed suffixes that a completed classification
 	// pass proved safe. It is separate from routes because it arrives later and
 	// must never race a route snapshot publication. See domain_auto.go.
 	autoAccept    atomic.Pointer[autoAcceptSnapshot]
 	routePolicyMu sync.Mutex
 	authPolicyMu  sync.Mutex
+	localDNSMu    sync.RWMutex
+	localDNS      LocalDNSResolver
 	routeEpoch    atomic.Uint64
 	// tunnelGeneration advances only when a corporate data plane is adopted or
 	// torn down. Auto-accept evidence is keyed to it, so a reconnect cannot
 	// inherit domains justified by a previous tunnel's DNS.
 	tunnelGeneration atomic.Uint64
 	lastSuccess      atomic.Int64
+}
+
+// SetLocalDNSResolver installs the physical-network resolver used only after
+// a public/domestic DNS negative answer. It may be replaced when the core is
+// restarted with a different configured interface.
+func (r *Runtime) SetLocalDNSResolver(resolver LocalDNSResolver) {
+	r.localDNSMu.Lock()
+	r.localDNS = resolver
+	r.localDNSMu.Unlock()
+}
+
+func (r *Runtime) LocalDNSResolver() LocalDNSResolver {
+	r.localDNSMu.RLock()
+	defer r.localDNSMu.RUnlock()
+	return r.localDNS
 }
 
 func NewRuntime() *Runtime {
@@ -217,6 +235,40 @@ func (r *Runtime) Deactivate() {
 
 func (r *Runtime) Close() {
 	r.Deactivate()
+}
+
+// SetDirectDomainScope records explicit DIRECT exact domains that outrank
+// broader corporate claims for both routing and DNS. Domain-suffix DIRECT
+// rules are intentionally excluded: a broad local suffix must not carve an
+// entire corporate suffix or a large subset out of the enterprise scope.
+// Public suffixes are never treated as overrides either.
+func (r *Runtime) SetDirectDomainScope(exactDomains []string) {
+	scope := &corporateDomainScopeSnapshot{exactDomains: make(map[string]struct{})}
+	for _, raw := range exactDomains {
+		domain := canonicalDomain(raw)
+		if domain == "" || isPublicSuffixDomain(domain) {
+			continue
+		}
+		scope.exactDomains[domain] = struct{}{}
+	}
+	r.routePolicyMu.Lock()
+	defer r.routePolicyMu.Unlock()
+	if current := r.routes.Load(); current != nil {
+		r.routes.Store(&routeSnapshot{
+			fullTunnel:     current.fullTunnel,
+			prefixes:       current.prefixes,
+			exactDomains:   cloneDomainSet(current.exactDomains),
+			domainSuffixes: append([]string(nil), current.domainSuffixes...),
+			dnsServers:     append([]netip.Addr(nil), current.dnsServers...),
+			stats:          current.stats,
+			dnsEnvironment: strconv.FormatUint(r.routeEpoch.Add(1), 10),
+		})
+	}
+	r.directDomainScope.Store(scope)
+}
+
+func (r *Runtime) matchDirectDomain(domain string) bool {
+	return r.directDomainScope.Load().match(canonicalDomain(domain))
 }
 
 // SetCorporateDomainScope limits CorpLink's server-pushed domain claims to
@@ -562,7 +614,7 @@ func (r *Runtime) openVPNClaimsAddress(address netip.Addr) bool {
 }
 
 func (r *Runtime) MatchDomain(domain string) bool {
-	if r.openVPNClaimsDomain(domain) {
+	if r.openVPNClaimsDomain(domain) || r.matchDirectDomain(domain) {
 		return false
 	}
 	snapshot := r.routes.Load()
@@ -592,6 +644,9 @@ func (r *Runtime) MatchCorporateDomain(domain string) bool {
 // OpenVPN's higher-precedence ownership. The OpenVPN static-DNS fallback uses
 // this to avoid querying CorpLink DNS for names CorpLink never claimed.
 func (r *Runtime) matchCorporateClaim(domain string) bool {
+	if r.matchDirectDomain(domain) {
+		return false
+	}
 	if matchCorporateDomain(r.routes.Load(), domain) {
 		return true
 	}

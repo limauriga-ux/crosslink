@@ -13,7 +13,7 @@ func TestBuildDNSServersDetoursPublicDoHAcrossProxyCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(servers) != 7 {
+	if len(servers) != 8 {
 		t.Fatalf("DNS servers = %#v", servers)
 	}
 	mux := servers[0].(map[string]any)
@@ -32,19 +32,23 @@ func TestBuildDNSServersDetoursPublicDoHAcrossProxyCandidates(t *testing.T) {
 		t.Fatalf("bootstrap DNS = %#v", bootstrap)
 	}
 	domestic := servers[2].(map[string]any)
-	if domestic["type"] != "https" || domestic["tag"] != domesticDNSTag || domestic["server"] != "223.5.5.5" || domestic["bind_interface"] != "en0" {
-		t.Fatalf("domestic DoH = %#v", domestic)
+	if domestic["type"] != "corplink-fallback" || domestic["tag"] != domesticDNSTag || domestic["primary"] != domesticDirectDNSTag {
+		t.Fatalf("domestic fallback = %#v", domestic)
 	}
-	if domestic["detour"] != nil || domestic["domain_resolver"] != nil {
-		t.Fatalf("domestic DoH escaped the physical fixed-IP path: %#v", domestic)
+	domesticUpstream := servers[3].(map[string]any)
+	if domesticUpstream["type"] != "https" || domesticUpstream["tag"] != domesticDirectDNSTag || domesticUpstream["server"] != "223.5.5.5" || domesticUpstream["bind_interface"] != "en0" {
+		t.Fatalf("domestic DoH = %#v", domesticUpstream)
 	}
-	if tlsOptions := domestic["tls"].(map[string]any); tlsOptions["server_name"] != "dns.alidns.com" {
+	if domesticUpstream["detour"] != nil || domesticUpstream["domain_resolver"] != nil {
+		t.Fatalf("domestic DoH escaped the physical fixed-IP path: %#v", domesticUpstream)
+	}
+	if tlsOptions := domesticUpstream["tls"].(map[string]any); tlsOptions["server_name"] != "dns.alidns.com" {
 		t.Fatalf("domestic DoH TLS = %#v", tlsOptions)
 	}
 	wantHosts := []string{"1.1.1.1", "1.1.1.1", "8.8.8.8", "8.8.8.8"}
 	wantSNI := []string{"cloudflare-dns.com", "cloudflare-dns.com", "dns.google", "dns.google"}
 	wantDetours := []string{"edge-selected", "edge-backup", "edge-selected", "edge-backup"}
-	for index, raw := range servers[3:] {
+	for index, raw := range servers[4:] {
 		server := raw.(map[string]any)
 		if server["type"] != "https" || server["detour"] != wantDetours[index] || server["server"] != wantHosts[index] {
 			t.Fatalf("public DoH %d = %#v", index+1, server)
@@ -104,9 +108,9 @@ func TestBuildDNSServersAutoBindsBootstrapToPhysicalInterface(t *testing.T) {
 	if bootstrap["bind_interface"] != "en-test" {
 		t.Fatalf("bootstrap DNS did not bind physical interface: %#v", bootstrap)
 	}
-	domestic := servers[2].(map[string]any)
-	if domestic["bind_interface"] != "en-test" {
-		t.Fatalf("domestic DoH did not bind physical interface: %#v", domestic)
+	domesticUpstream := servers[3].(map[string]any)
+	if domesticUpstream["bind_interface"] != "en-test" {
+		t.Fatalf("domestic DoH did not bind physical interface: %#v", domesticUpstream)
 	}
 }
 

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Activity, BarChart3, Eye, EyeOff, Globe2, MapPin, RefreshCw, SlidersHorizontal } from '@lucide/vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
+import { isSessionExpiredError } from '../corplinkAuth'
 import { loadOpenVPNLogin, openOpenVPNWebAuth, openVPNWebAuthURL } from '../openvpnLogin'
 import { useAppStore } from '../stores/app'
 import type { IPInfoResult, ProxyGroupResult } from '../types'
@@ -11,12 +12,13 @@ import OverviewGrid from './OverviewGrid.vue'
 import type { CardID } from '../overviewLayout'
 
 const editingLayout = ref(false)
-const emit = defineEmits<{ 'open-openvpn': [] }>()
+const emit = defineEmits<{ 'open-openvpn': []; 'relogin': [] }>()
 const store = useAppStore()
 const message = useMessage()
 
 const connecting = ref(false)
 const cancellingReconnect = ref(false)
+const reloginBusy = ref(false)
 const error = ref('')
 const txTotal = ref('')
 const rxTotal = ref('')
@@ -231,6 +233,20 @@ watch(() => store.vpnInFlight, (v) => {
   else stopReconnectTimer()
 }, { immediate: true })
 
+watch(() => store.isAuthenticated, () => {
+  error.value = ''
+})
+
+async function requestRelogin() {
+  if (reloginBusy.value) return
+  reloginBusy.value = true
+  try {
+    await api.logout()
+  } catch { /* ignore; still show the login dialog */ }
+  reloginBusy.value = false
+  emit('relogin')
+}
+
 onUnmounted(() => {
   stopTimers()
   stopReconnectTimer()
@@ -272,6 +288,8 @@ async function handlePowerClick() {
       } else {
         error.value = res.summary || '连接失败'
       }
+    } catch (e) {
+      error.value = String(e)
     } finally {
       connecting.value = false
     }
@@ -320,6 +338,8 @@ async function toggleCorp(enabled: boolean) {
     const res = await api.connectVPN(store.selectedNodeId)
     if (res.ok) await store.refreshVPNStatus()
     else error.value = res.summary || '连接失败'
+  } catch (e) {
+    error.value = String(e)
   } finally {
     connecting.value = false
   }
@@ -795,7 +815,12 @@ const hiddenTiles = computed<CardID[]>(() => {
     </OverviewGrid>
     <p v-if="store.vpnConnected" class="bg-hint">关闭窗口后代理继续在后台运行，可从菜单栏图标查看或退出</p>
 
-    <n-alert v-if="error" type="error" :bordered="false" class="overview-alert">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" :bordered="false" class="overview-alert">
+      <div class="alert-with-action">
+        <span>{{ error }}</span>
+        <n-button v-if="isSessionExpiredError(error)" type="primary" size="small" :loading="reloginBusy" @click="requestRelogin">重新登录</n-button>
+      </div>
+    </n-alert>
   </section>
 </template>
 
@@ -849,6 +874,14 @@ summary { cursor: pointer; color: var(--ec-text-2); }
 .web-auth-button {
   margin-top: 8px;
   align-self: flex-start;
+}
+
+.alert-with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .card {

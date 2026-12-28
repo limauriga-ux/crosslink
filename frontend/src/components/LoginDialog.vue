@@ -151,9 +151,11 @@ function onLoginSuccess() {
   stopQRPoll()
   // Reset state for next time
   loginMethods.value = []
+  verifyTypes.value = []
   selectedMethod.value = ''
   account.value = ''
   code.value = ''
+  password.value = ''
   codeSent.value = false
   qrUrl.value = ''
   qrToken.value = ''

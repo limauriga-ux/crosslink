@@ -3,15 +3,17 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { Power, Server, Zap } from '@lucide/vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api/client'
+import { isSessionExpiredError } from '../corplinkAuth'
 import { useAppStore } from '../stores/app'
 import type { VPNNode } from '../types'
 
-const emit = defineEmits<{ 'select-node': [node: VPNNode] }>()
+const emit = defineEmits<{ 'select-node': [node: VPNNode]; 'relogin': [] }>()
 const store = useAppStore()
 const message = useMessage()
 
 const connecting = ref(false)
 const cancellingReconnect = ref(false)
+const reloginBusy = ref(false)
 const error = ref('')
 const connectedAt = ref<number | null>(null)
 const duration = ref('')
@@ -22,6 +24,8 @@ const nodesError = ref('')
 const nodesBusy = ref(false)
 const pinging = ref(false)
 let pingTimer: number | undefined
+let loadSeq = 0
+let pingSeq = 0
 
 const switchingLive = computed(() => store.vpnConnected || store.vpnInFlight)
 const ipDisplay = computed(() => store.vpnIP || '—')
@@ -84,45 +88,97 @@ const powerState = computed(() => {
   return 'off'
 })
 
-watch(() => store.isAuthenticated, v => {
-  if (v && !nodes.value.length) loadNodes()
+watch(() => store.isAuthenticated, (v, was) => {
+  if (!v) {
+    loadSeq++
+    nodes.value = []
+    nodesError.value = ''
+    error.value = ''
+    stopPingTimer()
+    return
+  }
+  error.value = ''
+  if (!nodes.value.length || was === false) loadNodes()
 }, { immediate: true })
 
+function stopPingTimer() {
+  pingSeq++
+  pinging.value = false
+  if (pingTimer) { window.clearInterval(pingTimer); pingTimer = undefined }
+}
+
+async function requestRelogin() {
+  if (reloginBusy.value) return
+  reloginBusy.value = true
+  try {
+    await api.logout()
+  } catch { /* ignore; still show the login dialog */ }
+  reloginBusy.value = false
+  emit('relogin')
+}
+
 async function loadNodes() {
+  const seq = ++loadSeq
   nodesBusy.value = true
   nodesError.value = ''
   try {
     const res = await api.listVPNNodes()
-    if (!res.ok) { nodesError.value = res.error || '获取节点失败'; return }
+    if (seq !== loadSeq) return
+    if (!res.ok) {
+      nodesError.value = res.error || '获取节点失败'
+      if (isSessionExpiredError(nodesError.value)) {
+        nodes.value = []
+        stopPingTimer()
+      }
+      return
+    }
     nodes.value = (res.nodes || []).map(n => ({ ...n, latency_ms: -1 }))
     pingAllStreaming()
     if (!pingTimer) {
       pingTimer = window.setInterval(() => { if (!pinging.value) pingAllStreaming() }, 60000)
     }
   } catch (e) {
+    if (seq !== loadSeq) return
     nodesError.value = String(e)
+    if (isSessionExpiredError(nodesError.value)) {
+      nodes.value = []
+      stopPingTimer()
+    }
   } finally {
-    nodesBusy.value = false
+    if (seq === loadSeq) nodesBusy.value = false
   }
 }
 
-function applyPingResult(index: number, latency: number) {
+function applyPingResult(nodeID: number, latency: number) {
+  const index = nodes.value.findIndex(n => n.id === nodeID)
+  if (index < 0) return
   const node = nodes.value[index]
-  if (!node) return
   nodes.value[index] = { ...node, latency_ms: latency }
   if (node.id === store.selectedNodeId) store.selectedNodeLatency = latency
 }
 
 function pingAllStreaming() {
   if (!nodes.value.length) return
+  const seq = ++pingSeq
+  const snapshot = nodes.value.slice()
   pinging.value = true
   let done = 0
-  nodes.value.forEach((node, i) => {
+  let expiredHandled = false
+  snapshot.forEach(node => {
     api.pingSingleNode(node.id).then(pr => {
-      if (pr.ok && pr.nodes && pr.nodes[0]) applyPingResult(i, pr.nodes[0].latency_ms)
+      if (seq !== pingSeq) return
+      if (pr.ok && pr.nodes && pr.nodes[0]) {
+        applyPingResult(node.id, pr.nodes[0].latency_ms)
+      } else if (!expiredHandled && pr.error && isSessionExpiredError(pr.error)) {
+        expiredHandled = true
+        nodesError.value = pr.error
+        nodes.value = []
+        stopPingTimer()
+      }
     }).catch(() => {}).finally(() => {
+      if (seq !== pingSeq) return
       done++
-      if (done === nodes.value.length) pinging.value = false
+      if (done === snapshot.length) pinging.value = false
     })
   })
 }
@@ -189,6 +245,8 @@ async function handlePowerClick() {
       const res = await api.connectVPN(store.selectedNodeId)
       if (res.ok) await store.refreshVPNStatus()
       else error.value = res.summary || '连接失败'
+    } catch (e) {
+      error.value = String(e)
     } finally {
       connecting.value = false
     }
@@ -199,7 +257,7 @@ async function handlePowerClick() {
 
 onUnmounted(() => {
   stopDurationTimer()
-  if (pingTimer) { window.clearInterval(pingTimer); pingTimer = undefined }
+  stopPingTimer()
 })
 </script>
 
@@ -211,7 +269,12 @@ onUnmounted(() => {
         <p class="page-subtitle">{{ pageSubtitle }}</p>
       </div>
     </div>
-    <n-alert v-if="error" type="error" :bordered="false">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" :bordered="false">
+      <div class="alert-with-action">
+        <span>{{ error }}</span>
+        <n-button v-if="isSessionExpiredError(error)" type="primary" size="small" :loading="reloginBusy" @click="requestRelogin">重新登录</n-button>
+      </div>
+    </n-alert>
     <div class="corplink-grid">
       <div class="card home-card">
         <div class="home-card-title"><Zap :size="15" /> 企业连接</div>
@@ -250,12 +313,17 @@ onUnmounted(() => {
             <n-button size="tiny" tertiary :loading="pinging" @click="pingNodes">测速</n-button>
           </span>
         </div>
-        <n-alert v-if="nodesError" type="error" :show-icon="false" class="nodes-alert">{{ nodesError }}</n-alert>
+        <n-alert v-if="nodesError" type="error" :show-icon="false" class="nodes-alert">
+          <div class="alert-with-action">
+            <span>{{ nodesError }}</span>
+            <n-button v-if="isSessionExpiredError(nodesError)" type="primary" size="small" :loading="reloginBusy" @click="requestRelogin">重新登录</n-button>
+          </div>
+        </n-alert>
         <div v-else-if="switchingLive" class="nodes-mode-hint">
           统一核心：切换企业节点时，系统 TUN 与公网代理保持运行
         </div>
         <n-spin :show="nodesBusy">
-          <div v-if="!nodes.length && !nodesBusy" class="nodes-empty">暂无节点，请检查账号或网络</div>
+          <div v-if="!nodes.length && !nodesBusy && !nodesError" class="nodes-empty">暂无节点，请检查账号或网络</div>
           <div class="nodes-grid">
             <button
               v-for="node in nodes"
@@ -364,6 +432,7 @@ onUnmounted(() => {
 .nodes-title svg { color:var(--ec-primary); }
 .nodes-head-actions { display:flex; gap:8px; }
 .nodes-alert { margin-bottom:10px; }
+.alert-with-action { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .nodes-mode-hint { font-size:12px; color:var(--ec-text-3); margin:-4px 0 10px; }
 .nodes-empty { text-align:center; color:var(--ec-text-3); font-size:13px; padding:24px 0; }
 .nodes-grid { display:grid; grid-template-columns:1fr; gap:6px; max-height:360px; overflow-y:auto; }

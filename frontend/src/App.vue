@@ -227,7 +227,7 @@ async function onNodeSelected(node: VPNNode) {
 }
 
 function logout() {
-  // SettingsPage already sent the logout IPC; reset local UI state only.
+  // The caller already sent the logout IPC; reset local UI state only.
   store.isAuthenticated = false
   store.vpnConnected = false
   store.vpnReconnecting = false
@@ -303,8 +303,8 @@ function logout() {
             {{ store.lastError }}
           </n-alert>
 
-          <OverviewPage v-if="page === 'overview'" @open-openvpn="page = 'openvpn'" />
-          <CorpLinkPage v-else-if="page === 'corplink'" @select-node="onNodeSelected" />
+          <OverviewPage v-if="page === 'overview'" @open-openvpn="page = 'openvpn'" @relogin="logout" />
+          <CorpLinkPage v-else-if="page === 'corplink'" @select-node="onNodeSelected" @relogin="logout" />
 		  <ProfilesPage v-else-if="page === 'profiles'" />
           <OpenVPNPage v-else-if="page === 'openvpn'" />
           <TestsPage v-else-if="page === 'tests'" />

@@ -138,7 +138,7 @@ OpenVPN 只能接管 Profile 里显式声明的私有路由和企业域名。`0.
 需要 macOS 12+、Go 1.26+、Node.js 20+ 和 Wails v3。
 
 ```bash
-go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-alpha.98
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
 ./scripts/build_wails.sh --target darwin --arch arm64
 ```
 

@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-VERSION="0.5.10"
+VERSION="0.6.0"
 DMG_NAME="CrossLink-v${VERSION}-darwin-arm64.dmg"
-DMG_SHA256="18728a03fa4840ad94e39a8d31bb1174247e3f872e02a836f996ed3a3d16d0d3"
+DMG_SHA256="eb5f1679b40f60ee4de6c1566bac238d8018279f7b47dad09e93c3d941ad0728"
 REPOSITORY="limauriga-ux/crosslink"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"

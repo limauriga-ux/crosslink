@@ -265,7 +265,11 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   fi
 
   log "Building Wails GUI for $TARGET/$ARCH"
-  (cd "$ROOT_DIR" && GOOS="$TARGET" GOARCH="$ARCH" VERSION="$VERSION" WAILS="$WAILS_BIN" APP_BIN="$APP_BIN" "$WAILS_BIN" build)
+  if [ "$TARGET" = "$(host_target)" ]; then
+    (cd "$ROOT_DIR" && GOOS="$TARGET" GOARCH="$ARCH" VERSION="$VERSION" WAILS="$WAILS_BIN" APP_BIN="$APP_BIN" "$WAILS_BIN" build)
+  else
+    (cd "$ROOT_DIR" && GOOS="$TARGET" GOARCH="$ARCH" VERSION="$VERSION" WAILS="$WAILS_BIN" APP_BIN="$APP_BIN" "$WAILS_BIN" task "${TARGET}:build" "ARCH=$ARCH" "VERSION=$VERSION" "WAILS=$WAILS_BIN" "APP_NAME=$APP_BIN")
+  fi
 
   if [ "$SKIP_TESTS" -eq 0 ]; then
     log "Running Go tests"
@@ -380,7 +384,7 @@ EOF
 
   windows)
     ARTIFACT_PATH="$DIST_DIR/$ARTIFACT_BASENAME.zip"
-    install -m 0755 "$ROOT_DIR/bin/$BINARY_NAME" "$STAGING_DIR/$BINARY_NAME"
+    install -m 0755 "$ROOT_DIR/bin/$BINARY_NAME" "$STAGING_DIR/$APP_NAME.exe"
     install -m 0644 "$ROOT_DIR/README.md" "$STAGING_DIR/README.md"
     install -m 0644 "$ROOT_DIR/LICENSE" "$STAGING_DIR/LICENSE"
     install -m 0644 "$ROOT_DIR/NOTICE" "$STAGING_DIR/NOTICE"

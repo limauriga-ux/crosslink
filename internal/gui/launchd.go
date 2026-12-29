@@ -73,7 +73,17 @@ func (s *Service) InstallLaunchService(req LaunchServiceRequest) CommandResult {
 	switch runtime.GOOS {
 	case "darwin":
 		return s.installDarwinLaunchService(managed)
-	case "linux", "windows":
+	case "windows":
+		if err := validateDaemonSource(s.daemonSourcePath, s.daemonSHA256); err != nil {
+			return CommandResult{OK: false, Summary: err.Error()}
+		}
+		args := append([]string{"install-service"}, s.daemonRunArgs(false)...)
+		res := s.sourceCommandWithTimeout(privilegedRunTimeout, args...)
+		if res.OK {
+			s.daemonReplaced = false
+		}
+		return res
+	case "linux":
 		args := append([]string{"install-service"}, s.daemonRunArgs(false)...)
 		return s.sourceCommand(args...)
 	default:
@@ -93,7 +103,13 @@ func (s *Service) StartLaunchService(req LaunchServiceRequest) CommandResult {
 	switch runtime.GOOS {
 	case "darwin":
 		return s.startDarwinLaunchService(req)
-	case "linux", "windows":
+	case "windows":
+		res := s.sourceCommandWithTimeout(privilegedRunTimeout, "start-service")
+		if res.OK {
+			s.daemonReplaced = false
+		}
+		return res
+	case "linux":
 		args := append([]string{"start"}, s.daemonRunArgs(false)...)
 		return s.privilegedCommand(args...)
 	default:
@@ -222,7 +238,9 @@ func (s *Service) UninstallLaunchService() CommandResult {
 	switch runtime.GOOS {
 	case "darwin":
 		return s.uninstallDarwinLaunchService("io.github.limauriga.crosslink.daemon")
-	case "linux", "windows":
+	case "windows":
+		return s.sourceCommandWithTimeout(privilegedRunTimeout, "uninstall-service")
+	case "linux":
 		return s.privilegedCommand("uninstall-service")
 	default:
 		return CommandResult{OK: false, Summary: "service uninstall is not supported on this platform"}
@@ -268,7 +286,35 @@ func (s *Service) getWindowsServiceStatus() ServiceStatus {
 		return ServiceStatus{Installed: false, Running: false, Details: out}
 	}
 	running := strings.Contains(out, "RUNNING")
-	return ServiceStatus{Installed: true, Running: running, StaleDaemon: running && s.daemonReplaced, Details: out}
+	needsUpdate := s.windowsServiceNeedsUpdate()
+	return ServiceStatus{
+		Installed:   true,
+		Running:     running,
+		NeedsUpdate: needsUpdate,
+		StaleDaemon: running && !needsUpdate && s.daemonReplaced,
+		Details:     out,
+	}
+}
+
+func (s *Service) windowsServiceNeedsUpdate() bool {
+	if s.daemonSHA256 != "" {
+		actual, err := fileSHA256(s.daemonPath)
+		if err != nil || actual != s.daemonSHA256 {
+			return true
+		}
+	}
+	qc := s.runner.Run(nilContext(), RunRequest{Path: "sc", Args: []string{"qc", "crosslink"}})
+	if !qc.OK {
+		return false
+	}
+	qcOut := strings.ToLower(qc.Stdout + qc.Stderr)
+	if s.daemonPath != "" && !strings.Contains(qcOut, strings.ToLower(s.daemonPath)) {
+		return true
+	}
+	if s.configPath != "" && !strings.Contains(qcOut, strings.ToLower(s.configPath)) {
+		return true
+	}
+	return false
 }
 
 func LaunchDaemonPlist(req LaunchServiceRequest, pidFile string, authorizedUID, authorizedGID int) string {
@@ -334,7 +380,32 @@ func (s *Service) darwinServiceNeedsUpdate(req LaunchServiceRequest) bool {
 // situation is reachable by dismissing the admin prompt during the upgrade
 // flow, then changing any setting while the previous helper stays alive.
 func (s *Service) ensurePrivilegedDaemonCurrent() CommandResult {
-	if runtime.GOOS != "darwin" || s.daemonSHA256 == "" {
+	if s.daemonSHA256 == "" {
+		return CommandResult{OK: true}
+	}
+	if runtime.GOOS == "windows" {
+		status := s.getWindowsServiceStatus()
+		if !status.Installed {
+			return CommandResult{OK: true}
+		}
+		if !status.NeedsUpdate && !status.StaleDaemon {
+			return CommandResult{OK: true}
+		}
+		res := s.InstallLaunchService(LaunchServiceRequest{})
+		if !res.OK {
+			detail := strings.TrimSpace(res.Summary)
+			if detail == "" {
+				detail = strings.TrimSpace(res.Details)
+			}
+			summary := "privileged service is stale and could not be updated"
+			if detail != "" {
+				summary += ": " + detail
+			}
+			return CommandResult{OK: false, Summary: summary, Details: res.Details, ExitCode: res.ExitCode}
+		}
+		return CommandResult{OK: true}
+	}
+	if runtime.GOOS != "darwin" {
 		return CommandResult{OK: true}
 	}
 	// A missing helper is not stale: nothing privileged can be running from

@@ -16,6 +16,10 @@ func installService(configPath, pidFile string, authorizedUID, authorizedGID int
 	return fmt.Errorf("service install is only supported on Windows")
 }
 
+func startInstalledService() error {
+	return fmt.Errorf("service start is only supported on Windows")
+}
+
 func uninstallService() error {
 	return fmt.Errorf("service uninstall is only supported on Windows")
 }

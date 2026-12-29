@@ -161,6 +161,9 @@ func secureRootDirectory(root *os.Root, privileged bool) error {
 			return errors.New("privileged rule cache is not owned by root")
 		}
 	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	directory, err := root.Open(".")
 	if err != nil {
 		return err
@@ -174,7 +177,8 @@ func writeRuleSetIfChanged(root *os.Root, name string, content []byte) error {
 		return fmt.Errorf("invalid rule-set file name %q", name)
 	}
 	info, statErr := root.Lstat(name)
-	if statErr == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0o600 && info.Size() == int64(len(content)) {
+	permMatch := runtime.GOOS == "windows" || (statErr == nil && info.Mode().Perm() == 0o600)
+	if statErr == nil && info.Mode().IsRegular() && permMatch && info.Size() == int64(len(content)) {
 		current, openErr := root.Open(name)
 		if openErr == nil {
 			currentInfo, infoErr := current.Stat()

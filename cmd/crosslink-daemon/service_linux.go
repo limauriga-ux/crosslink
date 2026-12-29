@@ -43,6 +43,14 @@ func installService(configPath, pidFile string, authorizedUID, authorizedGID int
 	return nil
 }
 
+func startInstalledService() error {
+	if out, err := exec.Command("systemctl", "restart", linuxSystemdServiceName).CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl restart: %s: %w", out, err)
+	}
+	fmt.Println("service started")
+	return nil
+}
+
 func uninstallService() error {
 	exec.Command("systemctl", "disable", "--now", linuxSystemdServiceName).Run() //nolint:errcheck
 	unitPath := filepath.Join("/etc/systemd/system", linuxSystemdServiceName)

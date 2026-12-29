@@ -49,6 +49,7 @@ func (r ExecRunner) Run(ctx context.Context, req RunRequest) RunResult {
 
 	cmd := exec.CommandContext(ctx, req.Path, req.Args...)
 	cmd.Dir = req.Dir
+	hideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

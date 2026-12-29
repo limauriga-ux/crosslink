@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -73,10 +74,11 @@ func Open(rootPath string, create bool) (*Root, error) {
 	if statErr == nil && !os.SameFile(info, openedInfo) {
 		statErr = errors.New("managed root changed while opening")
 	}
-	if statErr == nil && create {
+	if statErr == nil && create && runtime.GOOS != "windows" {
 		statErr = directory.Chmod(0o700)
 	}
-	if statErr == nil && !create && openedInfo.Mode().Perm()&0o022 != 0 {
+	// Windows synthesizes 0777 for every directory regardless of NTFS ACLs.
+	if statErr == nil && !create && runtime.GOOS != "windows" && openedInfo.Mode().Perm()&0o022 != 0 {
 		statErr = fmt.Errorf("managed root permissions %04o allow group/other writes", openedInfo.Mode().Perm())
 	}
 	uid, gid, ownerOK := ownerIDs(openedInfo)
@@ -187,7 +189,7 @@ func (r *Root) openParent(path string, create bool) (*os.Root, string, error) {
 			if directoryErr == nil && !os.SameFile(info, openedInfo) {
 				directoryErr = fmt.Errorf("managed directory %q changed while opening", component)
 			}
-			if directoryErr == nil && create {
+			if directoryErr == nil && create && runtime.GOOS != "windows" {
 				directoryErr = directory.Chmod(0o700)
 			}
 			if closeErr := directory.Close(); directoryErr == nil {
@@ -258,10 +260,10 @@ func (r *Root) ensureRegularFile(path string, perm os.FileMode, uid, gid int) er
 	if verifyErr == nil && info != nil && !os.SameFile(info, openedInfo) {
 		verifyErr = errors.New("managed file changed while opening")
 	}
-	if verifyErr == nil && uid >= 0 {
+	if verifyErr == nil && uid >= 0 && runtime.GOOS != "windows" {
 		verifyErr = file.Chown(uid, gid)
 	}
-	if verifyErr == nil {
+	if verifyErr == nil && runtime.GOOS != "windows" {
 		verifyErr = file.Chmod(perm)
 	}
 	closeErr := file.Close()

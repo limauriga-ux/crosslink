@@ -84,3 +84,27 @@ func TestResolver_EmptyString(t *testing.T) {
 		t.Error("Resolver('') should return net.DefaultResolver")
 	}
 }
+
+func TestIsVirtualInterfaceName(t *testing.T) {
+	virtual := []string{
+		"utun3", "tun0", "tap0", "lo0",
+		"CrossLink", "crosslink", "Wintun Userspace Tunnel",
+		"vEthernet (WSL (Hyper-V firewall))",
+		"vEthernet (Default Switch)",
+		"Loopback Pseudo-Interface 1",
+		"VMware Network Adapter VMnet8",
+		"Tailscale",
+	}
+	for _, name := range virtual {
+		if !isVirtualInterfaceName(name) {
+			t.Errorf("expected %q to be classified as virtual", name)
+		}
+	}
+
+	physical := []string{"en0", "eth0", "Ethernet", "Wi-Fi", "WLAN", "以太网"}
+	for _, name := range physical {
+		if isVirtualInterfaceName(name) {
+			t.Errorf("expected %q to be classified as physical", name)
+		}
+	}
+}

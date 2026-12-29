@@ -114,6 +114,22 @@ func TestBuildDNSServersAutoBindsBootstrapToPhysicalInterface(t *testing.T) {
 	}
 }
 
+func TestBuildDNSServersAddsDomesticDoHFallbackWhenDirectOnly(t *testing.T) {
+	servers, err := buildDNSServers(appconfig.ProxyDoHDefaults(), nil, "en0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := servers[0].(map[string]any)
+	wantPublicTags := []string{
+		publicDNSTagPrefix + "1-1",
+		publicDNSTagPrefix + "2-1",
+		domesticDirectDNSTag,
+	}
+	if !reflect.DeepEqual(mux["public_transports"], wantPublicTags) {
+		t.Fatalf("direct-only public transports = %#v, want %#v", mux["public_transports"], wantPublicTags)
+	}
+}
+
 func TestProxyServerDomainsUseBootstrapDoH(t *testing.T) {
 	original := map[string]any{"type": "anytls", "tag": "edge", "server": "edge.example"}
 	compiled := withBootstrapDomainResolver(original)

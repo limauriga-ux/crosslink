@@ -13,10 +13,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/daemon"
 	"github.com/limauriga-ux/crosslink/internal/daemonipc"
 	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
 	"github.com/limauriga-ux/crosslink/internal/profile"
@@ -626,6 +626,16 @@ func (s *Service) sourceCommand(args ...string) CommandResult {
 	return s.commandPath(s.daemonSourcePath, args...)
 }
 
+func (s *Service) sourceCommandWithTimeout(timeout time.Duration, args ...string) CommandResult {
+	res := s.runner.Run(context.Background(), RunRequest{
+		Path:    s.daemonSourcePath,
+		Args:    args,
+		Dir:     s.workDir,
+		Timeout: timeout,
+	})
+	return commandResult(res)
+}
+
 func (s *Service) privilegedCommand(args ...string) CommandResult {
 	if runtime.GOOS != "darwin" {
 		return s.command(args...)
@@ -757,12 +767,7 @@ func isProcessRunning(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	err = process.Signal(syscall.Signal(0))
-	return err == nil || err == syscall.EPERM
+	return daemon.IsRunning(pid)
 }
 
 func expandHome(path string) string {
@@ -794,10 +799,18 @@ func executableName(base string) string {
 }
 
 func defaultPrivilegedDaemonPath(goos, sourcePath string) string {
-	if goos == "darwin" {
+	switch goos {
+	case "darwin":
 		return darwinPrivilegedHelperPath
+	case "windows":
+		programData := strings.TrimSpace(os.Getenv("ProgramData"))
+		if programData == "" {
+			programData = `C:\ProgramData`
+		}
+		return filepath.Join(programData, "CrossLink", "crosslink-daemon.exe")
+	default:
+		return sourcePath
 	}
-	return sourcePath
 }
 
 func defaultServiceLogPath(goos, userPath string) string {

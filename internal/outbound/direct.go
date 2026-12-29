@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-
-	"github.com/limauriga-ux/crosslink/internal/boundedexec"
 )
 
 // Direct dials TCP/UDP connections bound to a specific network interface,
@@ -25,18 +23,36 @@ func NewDirect(ifaceName string, upstream []string) *Direct {
 	}
 }
 
-// vpnPrefixes lists interface name prefixes that are VPN/virtual/loopback.
-var vpnPrefixes = []string{"utun", "tun", "tap", "lo", "veth", "docker", "br-", "virbr"}
+// vpnPrefixes lists case-insensitive interface name prefixes that are
+// VPN/virtual/loopback adapters across macOS, Linux, and Windows.
+var vpnPrefixes = []string{
+	"utun", "tun", "tap", "lo", "veth", "docker", "br-", "virbr",
+	"wintun", "crosslink", "vethernet", "wsl", "tailscale", "wg",
+	"zerotier", "loopback", "vmware", "virtualbox", "vboxnet",
+}
+
+func isVirtualInterfaceName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return true
+	}
+	for _, prefix := range vpnPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "loopback") || strings.Contains(lower, "hyper-v") || strings.Contains(lower, "wsl") {
+		return true
+	}
+	return false
+}
 
 func isPhysical(iface net.Interface) bool {
-	if iface.Flags&net.FlagUp == 0 {
+	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 		return false
 	}
-	name := iface.Name
-	for _, prefix := range vpnPrefixes {
-		if strings.HasPrefix(name, prefix) {
-			return false
-		}
+	if isVirtualInterfaceName(iface.Name) {
+		return false
 	}
 	addrs, err := iface.Addrs()
 	if err != nil {
@@ -115,30 +131,6 @@ func (d *Direct) Init() error {
 		}
 	}
 	return fmt.Errorf("outbound: no suitable physical interface found")
-}
-
-// defaultRouteIfaceName returns the name of the interface that owns the IPv4
-// default route, skipping TUN/utun interfaces (those are VPN tunnels we
-// manage). Returns "" when it can't be determined (e.g. non-darwin, no
-// default route, or netstat unavailable), in which case the caller falls
-// back to first-physical-interface detection.
-func defaultRouteIfaceName() string {
-	out, err := boundedexec.Output("netstat", "-rn", "-f", "inet")
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 4 || fields[0] != "default" {
-			continue
-		}
-		iface := fields[len(fields)-1]
-		if strings.HasPrefix(iface, "utun") || strings.HasPrefix(iface, "tun") {
-			continue
-		}
-		return iface
-	}
-	return ""
 }
 
 // Dialer returns a *net.Dialer whose connections are bound to d's interface.

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -172,6 +173,9 @@ func CleanupStalePersistedHostRoutes() error {
 // host route. Conservative: we never touch utun-scoped routes, link-
 // local destinations, or routes whose gateway is on a connected subnet.
 func ScanAndDeleteStaleKernelHostRoutes() error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
 	out, err := boundedexec.Output("netstat", "-rn", "-f", "inet")
 	if err != nil {
 		return fmt.Errorf("scan kernel host routes: %w", err)
@@ -257,6 +261,9 @@ func isGatewayDirectlyReachable(gw string) (bool, error) {
 // manage). Returns "" when no usable default gateway is present, in which
 // case the caller treats every persisted route as stale.
 func currentDefaultGatewayIPv4() (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", nil
+	}
 	out, err := boundedexec.Output("netstat", "-rn", "-f", "inet")
 	if err != nil {
 		return "", fmt.Errorf("read default gateway: %w", err)

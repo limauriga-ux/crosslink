@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package netroute
 
@@ -8,5 +8,5 @@ import (
 )
 
 func CurrentLocalDNSServers(string) ([]netip.Addr, error) {
-	return nil, errors.New("local DNS discovery is only supported on macOS")
+	return nil, errors.New("local DNS discovery is not supported on this platform")
 }

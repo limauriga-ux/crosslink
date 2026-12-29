@@ -40,10 +40,19 @@ func buildDNSServers(values []string, publicOutbounds []string, directInterface 
 		values = appconfig.ProxyDoHDefaults()
 	}
 	egresses := append([]string(nil), publicOutbounds...)
-	if len(egresses) == 0 {
+	directOnlyPublicDNS := len(egresses) == 0
+	if directOnlyPublicDNS {
 		egresses = []string{""}
+	} else {
+		directOnlyPublicDNS = true
+		for _, outbound := range egresses {
+			if outbound != "" && outbound != directTag {
+				directOnlyPublicDNS = false
+				break
+			}
+		}
 	}
-	publicTags := make([]string, 0, len(values)*len(egresses))
+	publicTags := make([]string, 0, len(values)*len(egresses)+1)
 	publicServers := make([]any, 0, len(values)*len(egresses))
 	for upstreamIndex, raw := range values {
 		for egressIndex, outbound := range egresses {
@@ -60,6 +69,13 @@ func buildDNSServers(values []string, publicOutbounds []string, directInterface 
 			publicTags = append(publicTags, tag)
 			publicServers = append(publicServers, server)
 		}
+	}
+	if directOnlyPublicDNS {
+		// Without an active public proxy node, default Cloudflare/Google DoH
+		// endpoints (1.1.1.1 / 8.8.8.8) may be blocked on mainland/enterprise
+		// networks. Fall back to the physical-interface AliDNS DoH transport so
+		// unproxied domains stay resolvable instead of black-holing system DNS.
+		publicTags = append(publicTags, domesticDirectDNSTag)
 	}
 	// Bootstrap resolves proxy/control hostnames only. It is deliberately a
 	// physical-interface UDP resolver: direct 1.1.1.1:443 is blocked on some

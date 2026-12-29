@@ -27,17 +27,13 @@ func ensureAdmin() error {
 		return fmt.Errorf("permission denied: please run crosslink as Administrator")
 	}
 
-	// Build argument string, quoting args that contain spaces
+	// Build Windows command-line argument string with proper escaping.
 	var args []string
 	for i, a := range os.Args {
 		if i == 0 {
 			continue
 		}
-		if strings.Contains(a, " ") {
-			args = append(args, `"`+a+`"`)
-		} else {
-			args = append(args, a)
-		}
+		args = append(args, syscall.EscapeArg(a))
 	}
 
 	ret2, _, _ := procShellExecuteW.Call(
@@ -46,7 +42,7 @@ func ensureAdmin() error {
 		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(exe))),
 		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(strings.Join(args, " ")))),
 		0,
-		uintptr(1), // SW_SHOWNORMAL
+		uintptr(0), // SW_HIDE: avoid flashing an empty console window during UAC service ops
 	)
 
 	if ret2 > 32 {

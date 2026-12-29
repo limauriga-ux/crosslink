@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -63,7 +64,7 @@ func LoadManaged(dataDir, path string) (Profile, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return Profile{}, fmt.Errorf("managed OpenVPN profile must be a regular file, not %s", info.Mode().Type())
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return Profile{}, fmt.Errorf("managed OpenVPN profile permissions %04o expose private key material; require 0600", info.Mode().Perm())
 	}
 	if info.Size() > MaxManagedBytes {
@@ -174,7 +175,7 @@ func openManagedRoot(dataDir, path string, create bool) (*os.Root, string, error
 	if err != nil {
 		return nil, "", fmt.Errorf("open CrossLink data directory: %w", err)
 	}
-	if create {
+	if create && runtime.GOOS != "windows" {
 		directory, openErr := root.Open(".")
 		if openErr != nil {
 			root.Close()
@@ -234,7 +235,7 @@ func openManagedParent(root *os.Root, relative string, create bool) (*os.Root, s
 			return nil, "", openErr
 		}
 		current = next
-		if create {
+		if create && runtime.GOOS != "windows" {
 			directory, openErr := current.Open(".")
 			if openErr != nil {
 				current.Close()

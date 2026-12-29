@@ -63,6 +63,11 @@ func Ensure(src Source, dst string) (string, bool, error) {
 	if err := os.WriteFile(tmp, data, 0755); err != nil {
 		return "", false, fmt.Errorf("write daemon: %w", err)
 	}
+	if runtime.GOOS == "windows" {
+		// Windows os.Rename may fail if dst already exists; remove old staged
+		// copy first (the active Windows service runs from ProgramData instead).
+		_ = os.Remove(dst)
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return "", false, fmt.Errorf("install daemon: %w", err)

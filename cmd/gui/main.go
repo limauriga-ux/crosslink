@@ -4,6 +4,7 @@ import (
 	"embed"
 	_ "embed"
 	"log"
+	"runtime"
 	"time"
 
 	"github.com/limauriga-ux/crosslink/internal/embeddeddaemon"
@@ -21,6 +22,9 @@ var daemonFS embed.FS
 
 //go:embed trayicon.png
 var trayIcon []byte
+
+//go:embed trayicon_color.ico
+var trayIconWindows []byte
 
 func main() {
 	windowState := gui.LoadWindowState()
@@ -96,10 +100,13 @@ func main() {
 	})
 
 	tray := app.SystemTray.New()
-	// Template icon: monochrome alpha glyph, macOS auto-inverts it for the
-	// menu bar's light/dark state. The old color logo rendered as a blue
-	// square up there.
-	tray.SetTemplateIcon(trayIcon)
+	if runtime.GOOS == "darwin" {
+		// Template icon: monochrome alpha glyph, macOS auto-inverts it for the
+		// menu bar's light/dark state.
+		tray.SetTemplateIcon(trayIcon)
+	} else {
+		tray.SetIcon(trayIconWindows)
+	}
 	tray.SetTooltip("CrossLink")
 
 	menu := application.NewMenu()

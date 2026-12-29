@@ -26,6 +26,9 @@ type Server struct {
 	ln            net.Listener
 	closeOnce     sync.Once
 	wg            sync.WaitGroup
+	connsMu       sync.Mutex
+	stopped       bool
+	conns         map[net.Conn]struct{}
 }
 
 // NewServer creates a server for the current process identity. Production
@@ -59,10 +62,10 @@ func (s *Server) Start() error {
 		return fmt.Errorf("daemon socket parent must be a real directory")
 	}
 	if info, statErr := os.Lstat(s.path); statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("refusing to replace symlink at daemon socket path")
-		}
-		if info.Mode()&os.ModeSocket == 0 {
+		if !isUnixSocketFile(s.path, info) {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("refusing to replace symlink at daemon socket path")
+			}
 			return fmt.Errorf("refusing to replace non-socket at daemon socket path")
 		}
 		// A socket is safe to remove only after confirming it is not serving.
@@ -104,6 +107,12 @@ func (s *Server) StopAccepting() {
 		if s.ln != nil {
 			s.ln.Close()
 		}
+		s.connsMu.Lock()
+		s.stopped = true
+		for conn := range s.conns {
+			conn.Close()
+		}
+		s.connsMu.Unlock()
 	})
 }
 
@@ -125,10 +134,26 @@ func (s *Server) accept() {
 		if err != nil {
 			return
 		}
+		s.connsMu.Lock()
+		if s.stopped {
+			s.connsMu.Unlock()
+			conn.Close()
+			return
+		}
+		if s.conns == nil {
+			s.conns = make(map[net.Conn]struct{})
+		}
+		s.conns[conn] = struct{}{}
+		s.connsMu.Unlock()
 		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
-			defer c.Close()
+			defer func() {
+				s.connsMu.Lock()
+				delete(s.conns, c)
+				s.connsMu.Unlock()
+				c.Close()
+			}()
 			s.handle(c)
 		}(conn)
 	}

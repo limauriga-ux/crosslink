@@ -4,12 +4,17 @@ package daemonipc
 
 import (
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 )
 
 func defaultAuthorizedOwner() (uid, gid int) {
 	return os.Getuid(), os.Getgid()
+}
+
+func isUnixSocketFile(_ string, info fs.FileInfo) bool {
+	return info != nil && info.Mode()&os.ModeSymlink == 0 && info.Mode()&os.ModeSocket != 0
 }
 
 func authorizePeerUID(uid uint32, authorizedUID int) error {

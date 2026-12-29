@@ -1,11 +1,13 @@
 package daemonipc
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestServerSocketIsOwnerOnly(t *testing.T) {
@@ -61,5 +63,35 @@ func TestServerRefusesNonSocketAndSymlinkLeaves(t *testing.T) {
 				t.Fatalf("pre-existing leaf was removed: %v", err)
 			}
 		})
+	}
+}
+
+func TestServerStopClosesIdleClientConnections(t *testing.T) {
+	dir, err := os.MkdirTemp("", "cl-ipc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "d.sock")
+	srv := NewServer(path, func(cmd Cmd) Response { return Response{OK: true} })
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		srv.Stop()
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	done := make(chan struct{})
+	go func() {
+		srv.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Server.Stop blocked on idle client connection")
 	}
 }

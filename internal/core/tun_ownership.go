@@ -25,7 +25,20 @@ func inspectTUNOwnership(ownIP string) tunOwnership {
 	addresses := make(map[string]string)
 	interfaces, _ := net.Interfaces()
 	for _, networkInterface := range interfaces {
-		if !isTUNInterface(networkInterface.Name) {
+		// On Windows, a custom TUN adapter name may not start with "tun"/"utun".
+		// Always check the configured ownIP in addition to known TUN prefixes.
+		hasOwnIP := false
+		if ownIP != "" {
+			if addrs, err := networkInterface.Addrs(); err == nil {
+				for _, raw := range addrs {
+					if ip, _, err := net.ParseCIDR(raw.String()); err == nil && ip.To4() != nil && ip.String() == ownIP {
+						hasOwnIP = true
+						break
+					}
+				}
+			}
+		}
+		if !isTUNInterface(networkInterface.Name) && !hasOwnIP {
 			continue
 		}
 		interfaceAddresses, _ := networkInterface.Addrs()
@@ -110,7 +123,13 @@ func detectCompatibleSplitTUNs(entries []routetable.Entry, externalSet map[strin
 }
 
 func isTUNInterface(name string) bool {
-	return strings.HasPrefix(name, "utun") || strings.HasPrefix(name, "tun") || strings.HasPrefix(name, "tap")
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(lower, "utun") ||
+		strings.HasPrefix(lower, "tun") ||
+		strings.HasPrefix(lower, "tap") ||
+		strings.HasPrefix(lower, "wintun") ||
+		lower == "crosslink" ||
+		strings.HasPrefix(lower, "crosslink ")
 }
 
 func interfaceLabel(name, address string) string {

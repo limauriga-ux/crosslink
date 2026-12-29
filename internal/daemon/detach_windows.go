@@ -2,22 +2,34 @@
 
 package daemon
 
-import "os"
+import (
+	"os"
+	"syscall"
+)
 
-// Detach starts the current program as a detached child process.
-// Parent returns after child is started. Child continues in background.
+const (
+	createNoWindow        = 0x08000000
+	detachedProcess       = 0x00000008
+	createNewProcessGroup = 0x00000200
+)
+
+// Detach starts the current program as a detached child process without
+// attaching a visible console window.
 func Detach(args []string) (int, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		exe = os.Args[0]
+	}
 	env := append(os.Environ(), "CROSSLINK_DAEMON=1")
 	procAttr := &os.ProcAttr{
 		Env: env,
-		Files: []*os.File{
-			os.Stdin,
-			os.Stdout,
-			os.Stderr,
+		Sys: &syscall.SysProcAttr{
+			HideWindow:    true,
+			CreationFlags: createNoWindow | detachedProcess | createNewProcessGroup,
 		},
 	}
 
-	p, err := os.StartProcess(os.Args[0], args, procAttr)
+	p, err := os.StartProcess(exe, args, procAttr)
 	if err != nil {
 		return 0, err
 	}

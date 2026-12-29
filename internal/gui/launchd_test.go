@@ -250,3 +250,42 @@ func TestManagedLaunchRequestRejectsMalformedConfigRoot(t *testing.T) {
 		t.Fatalf("privileged runner called for malformed path: %+v", runner.calls)
 	}
 }
+
+func TestWindowsServiceStatusDetectsNeedsUpdate(t *testing.T) {
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "crosslink-daemon.exe")
+	if err := os.WriteFile(binPath, []byte("old-daemon-bytes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldSHA, err := fileSHA256(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(dir, ".crosslink", "config.json")
+	runner := &fakeRunner{
+		results: []RunResult{
+			{OK: true, Stdout: "STATE              : 4  RUNNING\r\n"},
+			{OK: true, Stdout: "BINARY_PATH_NAME   : \"" + binPath + "\" -c \"" + cfgPath + "\"\r\n"},
+			{OK: true, Stdout: "STATE              : 4  RUNNING\r\n"},
+		},
+	}
+
+	svc := NewService(Options{
+		ConfigPath:           cfgPath,
+		DaemonPath:           binPath,
+		PrivilegedDaemonPath: binPath,
+		DaemonSHA256:         oldSHA,
+		Runner:               runner,
+	})
+	st := svc.getWindowsServiceStatus()
+	if !st.Installed || !st.Running || st.NeedsUpdate {
+		t.Fatalf("expected installed+running+current, got %+v", st)
+	}
+
+	svc.daemonSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+	st = svc.getWindowsServiceStatus()
+	if !st.NeedsUpdate {
+		t.Fatalf("expected NeedsUpdate=true on hash mismatch, got %+v", st)
+	}
+}

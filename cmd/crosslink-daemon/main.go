@@ -129,6 +129,17 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "start-service":
+			flag.CommandLine.Parse(os.Args[2:]) //nolint:errcheck
+			if err := ensureAdmin(); err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				os.Exit(1)
+			}
+			if err := startInstalledService(); err != nil {
+				fmt.Fprintf(os.Stderr, "start service: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "uninstall-service":
 			flag.CommandLine.Parse(os.Args[2:]) //nolint:errcheck
 			if err := ensureAdmin(); err != nil {
@@ -154,7 +165,7 @@ func daemonCommandFromArgs(args []string) string {
 		return ""
 	}
 	switch args[1] {
-	case "start", "stop", "restart", "status", "install-service", "uninstall-service":
+	case "start", "stop", "restart", "status", "install-service", "start-service", "uninstall-service":
 		return args[1]
 	default:
 		return ""

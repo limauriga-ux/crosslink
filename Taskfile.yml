@@ -128,7 +128,7 @@ tasks:
       GOARCH: '{{.ARCH | default ARCH}}'
 
   windows:build:
-    summary: Build the GUI binary on Windows
+    summary: Build the GUI binary for Windows
     deps:
       - task: frontend:build
         vars:
@@ -136,7 +136,7 @@ tasks:
           ARCH: '{{.ARCH | default ARCH}}'
     cmds:
       - mkdir -p {{.BIN_DIR}}
-      - go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -s -w -X main.Version={{.VERSION}}" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe ./cmd/gui
+      - go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -H windowsgui -s -w -X main.Version={{.VERSION}}" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe ./cmd/gui
     env:
       GOOS: windows
       GOARCH: '{{.ARCH | default ARCH}}'

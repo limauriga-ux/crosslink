@@ -1,0 +1,71 @@
+name: Windows CI & Package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (e.g. 0.5.11)'
+        required: false
+        default: ''
+
+jobs:
+  windows-amd64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails v3 CLI
+        run: |
+          WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
+
+      - name: Run Windows Go tests and vet
+        env:
+          SINGBOX_TAGS: with_gvisor,with_quic,with_wireguard,with_openvpn,with_utls,badlinkname,tfogo_checklinkname0
+          SINGBOX_LDFLAGS: -checklinkname=0
+        run: |
+          PKGS="$(go list ./... | sed '/\/cmd\/gui$/d')"
+          go vet -tags "$SINGBOX_TAGS" $PKGS
+          go test -tags "$SINGBOX_TAGS" -ldflags "$SINGBOX_LDFLAGS" $PKGS
+
+      - name: Build Windows x64 package
+        env:
+          ALLOW_PRERELEASE_NETWORK_DEPS: '1'
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$VER" ]; then
+            VER="dev"
+          fi
+          VERSION="$VER" ./scripts/build_wails.sh --target windows --arch amd64 --skip-tests --clean
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrossLink-windows-amd64
+          path: dist/CrossLink-*-windows-amd64.zip
+          if-no-files-found: error

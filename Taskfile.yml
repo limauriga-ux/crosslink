@@ -17,7 +17,7 @@ tasks:
           GOOS: '{{.GOOS | default OS}}'
           ARCH: '{{.ARCH | default ARCH}}'
     cmds:
-      - '{{.WAILS}} generate bindings -ts -i -d frontend/src/bindings ./cmd/gui'
+      - '"{{.WAILS}}" generate bindings -ts -i -d frontend/src/bindings ./cmd/gui'
 
   frontend:install:
     summary: Install frontend dependencies
@@ -36,7 +36,7 @@ tasks:
   daemon:build:
     summary: Build embedded CrossLink daemon helper
     cmds:
-      - ./scripts/check_release_channel.sh "{{.VERSION}}"
+      - sh ./scripts/check_release_channel.sh "{{.VERSION}}"
       - mkdir -p cmd/gui/daemon
       - go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -s -w -X main.Version={{.VERSION}}" -o cmd/gui/daemon/crosslink-daemon ./cmd/crosslink-daemon
       - |
@@ -62,14 +62,14 @@ tasks:
   daemon:linux:
     summary: Cross-compile the daemon helper for Linux amd64
     cmds:
-      - ./scripts/check_release_channel.sh "{{.VERSION}}"
+      - sh ./scripts/check_release_channel.sh "{{.VERSION}}"
       - mkdir -p {{.BIN_DIR}}
       - GOOS=linux GOARCH=amd64 go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -s -w -X main.Version={{.VERSION}}" -o {{.BIN_DIR}}/crosslink-daemon-linux-amd64 ./cmd/crosslink-daemon
 
   daemon:windows:
     summary: Cross-compile the daemon helper for Windows amd64/x86/arm64/arm
     cmds:
-      - ./scripts/check_release_channel.sh "{{.VERSION}}"
+      - sh ./scripts/check_release_channel.sh "{{.VERSION}}"
       - mkdir -p {{.BIN_DIR}}
       - GOOS=windows GOARCH=amd64 go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -s -w -X main.Version={{.VERSION}}" -o {{.BIN_DIR}}/crosslink-daemon-windows-amd64.exe ./cmd/crosslink-daemon
       - GOOS=windows GOARCH=386 go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -s -w -X main.Version={{.VERSION}}" -o {{.BIN_DIR}}/crosslink-daemon-windows-x86.exe ./cmd/crosslink-daemon
@@ -111,7 +111,7 @@ tasks:
   dmg:
     summary: Build macOS DMG package
     cmds:
-      - ./scripts/build_wails.sh
+      - sh ./scripts/build_wails.sh
 
   linux:build:
     summary: Build the GUI binary on Linux
@@ -150,5 +150,5 @@ tasks:
   dev:
     summary: Run frontend dev server and Wails dev mode
     cmds:
-      - '{{.WAILS}} generate bindings -ts -i -d frontend/src/bindings ./cmd/gui'
+      - '"{{.WAILS}}" generate bindings -ts -i -d frontend/src/bindings ./cmd/gui'
       - npm --prefix frontend run dev

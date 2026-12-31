@@ -90,7 +90,12 @@ resolve_wails() {
   fi
 
   if command -v wails3 >/dev/null 2>&1; then
-    command -v wails3
+    # The native Windows task runner cannot resolve Git Bash /c/... paths.
+    if [ "$(host_target)" = "windows" ]; then
+      printf 'wails3\n'
+    else
+      command -v wails3
+    fi
     return
   fi
 

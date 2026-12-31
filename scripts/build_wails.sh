@@ -270,7 +270,8 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   fi
 
   log "Building Wails GUI for $TARGET/$ARCH"
-  if [ "$TARGET" = "$(host_target)" ]; then
+  # Only windows:build sets the GUI subsystem and produces the expected .exe.
+  if [ "$TARGET" != "windows" ] && [ "$TARGET" = "$(host_target)" ]; then
     (cd "$ROOT_DIR" && GOOS="$TARGET" GOARCH="$ARCH" VERSION="$VERSION" WAILS="$WAILS_BIN" APP_BIN="$APP_BIN" "$WAILS_BIN" build)
   else
     (cd "$ROOT_DIR" && GOOS="$TARGET" GOARCH="$ARCH" VERSION="$VERSION" WAILS="$WAILS_BIN" APP_BIN="$APP_BIN" "$WAILS_BIN" task "${TARGET}:build" "ARCH=$ARCH" "VERSION=$VERSION" "WAILS=$WAILS_BIN" "APP_NAME=$APP_BIN")

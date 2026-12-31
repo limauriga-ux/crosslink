@@ -163,6 +163,9 @@ func installService(configPath, pidFile string, authorizedUID, authorizedGID int
 		if err := existing.UpdateConfig(cfg); err != nil {
 			return fmt.Errorf("update service config: %w", err)
 		}
+		if err := configureWindowsServiceRecovery(existing); err != nil {
+			return fmt.Errorf("configure service recovery: %w", err)
+		}
 		if err := startWindowsServiceAndWait(existing, 15*time.Second); err != nil {
 			return fmt.Errorf("start updated service: %w", err)
 		}
@@ -180,6 +183,10 @@ func installService(configPath, pidFile string, authorizedUID, authorizedGID int
 	}
 	defer s.Close()
 
+	if err := configureWindowsServiceRecovery(s); err != nil {
+		return fmt.Errorf("configure service recovery: %w", err)
+	}
+
 	// Ignore "already exists" if a previous uninstall left the event log key.
 	_ = eventlog.InstallAsEventCreate(windowsServiceName, eventlog.Error|eventlog.Warning|eventlog.Info)
 
@@ -189,6 +196,23 @@ func installService(configPath, pidFile string, authorizedUID, authorizedGID int
 
 	fmt.Println("service installed and started")
 	return nil
+}
+
+const windowsServiceRecoveryResetPeriodSeconds = 86400
+
+// configureWindowsServiceRecovery mirrors macOS LaunchDaemon KeepAlive so an
+// unexpected daemon crash or non-zero service exit is restarted by SCM instead
+// of leaving the desktop GUI permanently disconnected.
+func configureWindowsServiceRecovery(s *mgr.Service) error {
+	actions := []mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 3 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
+	}
+	if err := s.SetRecoveryActions(actions, windowsServiceRecoveryResetPeriodSeconds); err != nil {
+		return err
+	}
+	return s.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
 // startInstalledService starts (or restarts) the registered Windows service.

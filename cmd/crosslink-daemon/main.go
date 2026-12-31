@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -1623,6 +1624,50 @@ func setupLogging(cfg *config.Config) {
 		Compress:  true,
 		LocalTime: true,
 	})
+	setupCrashLogging(cfg, logFile)
+}
+
+const maxCrashLogBytes = 4 << 20 // 4 MiB
+
+// crashLogPath returns the companion file where unhandled Go runtime panics
+// and fatal errors are written. Windows services run with a detached stderr,
+// so without runtime/debug.SetCrashOutput a panic exits with status 1067 and
+// leaves no stack trace anywhere.
+func crashLogPath(logFile string) string {
+	dir := filepath.Dir(logFile)
+	base := filepath.Base(logFile)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = "crosslink"
+	}
+	if ext == "" {
+		ext = ".log"
+	}
+	return filepath.Join(dir, stem+"-crash"+ext)
+}
+
+func setupCrashLogging(cfg *config.Config, logFile string) {
+	crashPath := crashLogPath(logFile)
+	if err := prepareDaemonLog(cfg, crashPath); err != nil {
+		log.Printf("[main] prepare crash log path: %v", err)
+		return
+	}
+	if err := configureCrashOutput(crashPath); err != nil {
+		log.Printf("[main] configure crash output: %v", err)
+	}
+}
+
+func configureCrashOutput(crashPath string) error {
+	if info, err := os.Stat(crashPath); err == nil && info.Size() > maxCrashLogBytes {
+		_ = os.Truncate(crashPath, 0)
+	}
+	f, err := os.OpenFile(crashPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
 }
 
 func parseSizeMB(s string) int {

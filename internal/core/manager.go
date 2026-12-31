@@ -462,6 +462,9 @@ func (m *Manager) startCoreLocked() (startErr error) {
 		cancel()
 		return fmt.Errorf("create sing-box core: %w", err)
 	}
+	if logFactory := instance.LogFactory(); logFactory != nil {
+		logFactory.AttachPlatformWriter(newSingBoxLogBridge(m.cfg.Core.LogLevel))
+	}
 	instance.Router().AppendTracker(&m.traffic)
 	if err := instance.Start(); err != nil {
 		_ = instance.Close()

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -212,6 +213,41 @@ func TestGetDaemonStatusReadsPidFileDirectly(t *testing.T) {
 	}
 	if len(runner.calls) != 0 {
 		t.Fatalf("runner calls = %d, want pidfile status without CLI", len(runner.calls))
+	}
+}
+
+func TestGetDaemonStatusFallsBackToLiveSocket(t *testing.T) {
+	// macOS caps Unix domain socket paths at 104 bytes; t.TempDir() includes
+	// the test name and can exceed the limit.
+	tmp, err := os.MkdirTemp("/tmp", "cl-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	t.Setenv("HOME", tmp)
+	svc := NewService(Options{DaemonPath: "/tmp/crosslink-daemon", Runner: &fakeRunner{}})
+	if err := os.MkdirAll(filepath.Dir(svc.socketPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", svc.socketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	// Without a pid file (or with a dead/uninspectable pid), a live daemon
+	// socket must still report running so config reloads are not skipped.
+	status := svc.GetDaemonStatus()
+	if status.State != "running" {
+		t.Fatalf("status without pidfile = %+v, want running via socket", status)
+	}
+
+	if err := os.WriteFile(svc.pidPath, []byte("99999999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status = svc.GetDaemonStatus()
+	if status.State != "running" || status.PID != 99999999 {
+		t.Fatalf("status with uninspectable pid + live socket = %+v, want running with pid", status)
 	}
 }
 

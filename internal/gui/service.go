@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -604,18 +605,50 @@ func (s *Service) RestartDaemon(path string) CommandResult {
 }
 
 func (s *Service) GetDaemonStatus() DaemonStatus {
-	if pid, err := readPidFile(s.pidPath); err == nil {
-		if isProcessRunning(pid) {
+	pid, pidErr := readPidFile(s.pidPath)
+	if pidErr == nil && isProcessRunning(pid) {
+		return DaemonStatus{
+			State:   "running",
+			PID:     pid,
+			Summary: fmt.Sprintf("daemon running (pid %d)", pid),
+		}
+	}
+
+	// Fallback: if the daemon socket answers directly (e.g. restricted PID
+	// inspection or transient pid-file lag across service restarts), treat the
+	// daemon as running rather than reporting a false "stopped" state and
+	// skipping live config/rule reloads.
+	if s.isDaemonSocketReachable() {
+		if pidErr == nil && pid > 0 {
 			return DaemonStatus{
 				State:   "running",
 				PID:     pid,
 				Summary: fmt.Sprintf("daemon running (pid %d)", pid),
 			}
 		}
-		return DaemonStatus{State: "stopped", Summary: fmt.Sprintf("stale pid file: process %d is not running", pid)}
+		return DaemonStatus{
+			State:   "running",
+			Summary: "daemon running (ipc active)",
+		}
 	}
 
+	if pidErr == nil {
+		return DaemonStatus{State: "stopped", Summary: fmt.Sprintf("stale pid file: process %d is not running", pid)}
+	}
 	return DaemonStatus{State: "stopped", Summary: "daemon not running"}
+}
+
+func (s *Service) isDaemonSocketReachable() bool {
+	sock := strings.TrimSpace(s.socketPath())
+	if sock == "" {
+		return false
+	}
+	conn, err := net.DialTimeout("unix", sock, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 func (s *Service) command(args ...string) CommandResult {

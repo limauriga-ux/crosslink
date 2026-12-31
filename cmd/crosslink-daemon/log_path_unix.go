@@ -32,10 +32,11 @@ func prepareDaemonLog(cfg *config.Config, path string) error {
 		return fmt.Errorf("config is nil")
 	}
 	if cfg.DaemonSafe() && os.Geteuid() == 0 {
-		if filepath.Clean(path) != privilegedDaemonLogPath {
-			return fmt.Errorf("privileged daemon log path must be %s", privilegedDaemonLogPath)
+		clean := filepath.Clean(path)
+		if clean != privilegedDaemonLogPath && clean != crashLogPath(privilegedDaemonLogPath) {
+			return fmt.Errorf("privileged daemon log path must be %s or %s", privilegedDaemonLogPath, crashLogPath(privilegedDaemonLogPath))
 		}
-		return prepareSecureLogFile(filepath.Dir(path), path, 0, -1)
+		return prepareSecureLogFile(filepath.Dir(clean), clean, 0, -1)
 	}
 	dataDir, err := cfg.DataDir()
 	if err != nil {

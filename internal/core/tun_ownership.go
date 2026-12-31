@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/limauriga-ux/crosslink/internal/netroute"
 	"github.com/limauriga-ux/crosslink/internal/routetable"
 )
 
@@ -21,40 +22,8 @@ type tunOwnership struct {
 // or /1 route, which is how Clash/Mihomo and other full-tunnel clients capture
 // traffic.
 func inspectTUNOwnership(ownIP string) tunOwnership {
-	result := tunOwnership{}
-	addresses := make(map[string]string)
-	interfaces, _ := net.Interfaces()
-	for _, networkInterface := range interfaces {
-		// On Windows, a custom TUN adapter name may not start with "tun"/"utun".
-		// Always check the configured ownIP in addition to known TUN prefixes.
-		hasOwnIP := false
-		if ownIP != "" {
-			if addrs, err := networkInterface.Addrs(); err == nil {
-				for _, raw := range addrs {
-					if ip, _, err := net.ParseCIDR(raw.String()); err == nil && ip.To4() != nil && ip.String() == ownIP {
-						hasOwnIP = true
-						break
-					}
-				}
-			}
-		}
-		if !isTUNInterface(networkInterface.Name) && !hasOwnIP {
-			continue
-		}
-		interfaceAddresses, _ := networkInterface.Addrs()
-		for _, raw := range interfaceAddresses {
-			ip, _, err := net.ParseCIDR(raw.String())
-			if err != nil || ip.To4() == nil {
-				continue
-			}
-			addresses[networkInterface.Name] = ip.String()
-			if ownIP != "" && ip.String() == ownIP {
-				result.ownInterface = networkInterface.Name
-			}
-			break
-		}
-	}
-
+	interfaces, _ := netroute.IPv4Interfaces()
+	result, addresses := identifyTUNs(ownIP, interfaces)
 	externalSet := make(map[string]bool)
 	for interfaceName, address := range addresses {
 		if interfaceName == result.ownInterface {
@@ -64,16 +33,32 @@ func inspectTUNOwnership(ownIP string) tunOwnership {
 		result.externalInterfaces = append(result.externalInterfaces, interfaceLabel(interfaceName, address))
 	}
 
-	table := routetable.New("", 0)
-	if err := table.RefreshNow(); err == nil {
-		entries := table.Entries()
+	if len(externalSet) > 0 {
+		// Entries refreshes a new table. RefreshNow first would fetch twice.
+		entries := routetable.New("", 0).Entries()
 		result.publicRouteConflicts = detectPublicRouteConflicts(entries, externalSet, addresses)
 		result.compatibleInterfaces = detectCompatibleSplitTUNs(entries, externalSet, addresses, result.publicRouteConflicts)
+		sort.Strings(result.externalInterfaces)
 	}
-	sort.Strings(result.externalInterfaces)
-	sort.Strings(result.compatibleInterfaces)
-	sort.Strings(result.publicRouteConflicts)
 	return result
+}
+
+func identifyTUNs(ownIP string, interfaces []netroute.IPv4Interface) (tunOwnership, map[string]string) {
+	var result tunOwnership
+	addresses := make(map[string]string)
+	own := net.ParseIP(ownIP)
+	for _, iface := range interfaces {
+		for _, ip := range iface.IPv4 {
+			if ip.Equal(own) {
+				result.ownInterface = iface.Name
+				break
+			}
+		}
+		if len(iface.IPv4) != 0 && isTUNInterface(iface.Name) {
+			addresses[iface.Name] = iface.IPv4[0].String()
+		}
+	}
+	return result, addresses
 }
 
 func detectPublicRouteConflicts(entries []routetable.Entry, externalSet map[string]bool, addresses map[string]string) []string {

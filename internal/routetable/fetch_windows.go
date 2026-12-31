@@ -16,11 +16,21 @@ func fetchEntries(skipIface string) ([]Entry, error) {
 	}
 	defer windows.FreeMibTable(unsafe.Pointer(table))
 
+	// InterfaceByIndex on Windows enumerates all adapters on each call.
+	// Resolve the route indices against a single view, as on Darwin.
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[uint32]string, len(ifaces))
+	for _, iface := range ifaces {
+		names[uint32(iface.Index)] = iface.Name
+	}
 	rows := table.Rows()
-	var entries []Entry
+	entries := make([]Entry, 0, len(rows))
 	for _, row := range rows {
-		iface, err := net.InterfaceByIndex(int(row.InterfaceIndex))
-		if err != nil || iface.Name == skipIface {
+		name := names[row.InterfaceIndex]
+		if name == "" || name == skipIface {
 			continue
 		}
 		prefix := int(row.DestinationPrefix.PrefixLength)
@@ -44,7 +54,7 @@ func fetchEntries(skipIface string) ([]Entry, error) {
 			gwBytes = *b
 		}
 		gw := net.IP(gwBytes[:])
-		entries = append(entries, Entry{Dest: ipnet, Gateway: gw, Iface: iface.Name})
+		entries = append(entries, Entry{Dest: ipnet, Gateway: gw, Iface: name})
 	}
 	return entries, nil
 }

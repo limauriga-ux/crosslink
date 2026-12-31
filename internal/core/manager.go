@@ -111,12 +111,12 @@ type Manager struct {
 	cancelCore          context.CancelFunc
 	coreContext         context.Context
 	coreRunning         atomic.Bool
-	domesticUpdates     *domesticUpdates // guarded by lifecycleMu
-	coreStartError      string           // guarded by lifecycleMu
-	publicEgressChecked bool             // guarded by lifecycleMu
-	publicEgressError   string           // guarded by lifecycleMu
-	publicHealthEpoch   uint64           // guarded by lifecycleMu
-	dnsEgressOutbounds  []string         // guarded by lifecycleMu
+	domesticUpdates     *domesticUpdates   // guarded by lifecycleMu
+	coreStartError      string             // guarded by lifecycleMu
+	publicEgressChecked bool               // guarded by lifecycleMu
+	publicEgressError   string             // guarded by lifecycleMu
+	cancelPublicHealth  context.CancelFunc // guarded by lifecycleMu
+	dnsEgressOutbounds  []string           // guarded by lifecycleMu
 	// openVPN is guarded by lifecycleMu. Credentials exist only in daemon
 	// memory and are never exposed by status or serialized to disk.
 	openVPN *openVPNRuntimeConfig
@@ -331,6 +331,9 @@ func domainsEqualIgnoreOrder(left, right []string) bool {
 	return true
 }
 
+// CoreRunning avoids a full route diagnostic for startup and recovery checks.
+func (m *Manager) CoreRunning() bool { return m.coreRunning.Load() }
+
 // Start brings up the sing-box TUN and public proxy graph before CorpLink is
 // connected. The corporate endpoint can be adopted later without restarting
 // the core.
@@ -490,8 +493,6 @@ func (m *Manager) startCoreLocked() (startErr error) {
 	m.coreRunning.Store(true)
 	m.proxyDelays.clear()
 	m.cancelCore = cancel
-	m.publicHealthEpoch++
-	m.refreshSelectedPublicHealthLocked()
 	m.startSelectedPublicHealthLoopLocked()
 	if m.cfg.Core.DomesticDirect {
 		m.domesticUpdates = startDomesticUpdates(ctx, compileConfig, compiled.defaultRoute, compiled.dnsEgressOutbounds)
@@ -552,20 +553,6 @@ func (m *Manager) resetPublicDNSPreferenceLocked() {
 	manager.Default().Reset()
 }
 
-func (m *Manager) refreshSelectedPublicHealthLocked() {
-	m.publicEgressChecked = false
-	m.publicEgressError = ""
-	if m.instance == nil || m.coreContext == nil || !m.cfg.Core.TUNEnabled {
-		return
-	}
-	m.setSelectedPublicHealthLocked(runSelectedProxyProbe(
-		m.coreContext,
-		m.instance.Outbound(),
-		service.FromContext[adapter.DNSTransportManager](m.coreContext),
-		service.FromContext[adapter.DNSRouter](m.coreContext),
-	))
-}
-
 func (m *Manager) setSelectedPublicHealthLocked(err error) {
 	previousError := m.publicEgressError
 	m.publicEgressChecked = true
@@ -580,42 +567,45 @@ func (m *Manager) setSelectedPublicHealthLocked(err error) {
 	}
 }
 
+// Only the DNS preflight gates TUN capture. Run the initial HTTPS probe and
+// subsequent checks outside lifecycleMu, scoped to this outbound selection.
 func (m *Manager) startSelectedPublicHealthLoopLocked() {
+	m.stopSelectedPublicHealthLocked()
 	if m.instance == nil || m.coreContext == nil || !m.cfg.Core.TUNEnabled {
 		return
 	}
-	instance := m.instance
-	ctx := m.coreContext
-	outboundManager := instance.Outbound()
+	ctx, cancel := context.WithCancel(m.coreContext)
+	m.cancelPublicHealth = cancel
+	outboundManager := m.instance.Outbound()
 	transportManager := service.FromContext[adapter.DNSTransportManager](ctx)
 	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
 	probe := runSelectedProxyProbe
 	go func() {
 		ticker := time.NewTicker(publicHealthProbeInterval)
 		defer ticker.Stop()
-		for {
+		for ctx.Err() == nil {
+			err := probe(ctx, outboundManager, transportManager, dnsRouter)
+			m.lifecycleMu.Lock()
+			if ctx.Err() == nil {
+				m.setSelectedPublicHealthLocked(err)
+			}
+			m.lifecycleMu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			}
-			m.lifecycleMu.Lock()
-			if m.instance != instance {
-				m.lifecycleMu.Unlock()
-				return
-			}
-			epoch := m.publicHealthEpoch
-			m.lifecycleMu.Unlock()
-			err := probe(ctx, outboundManager, transportManager, dnsRouter)
-			m.lifecycleMu.Lock()
-			if m.instance != instance || m.publicHealthEpoch != epoch {
-				m.lifecycleMu.Unlock()
-				continue
-			}
-			m.setSelectedPublicHealthLocked(err)
-			m.lifecycleMu.Unlock()
 		}
 	}()
+}
+
+func (m *Manager) stopSelectedPublicHealthLocked() {
+	if m.cancelPublicHealth != nil {
+		m.cancelPublicHealth()
+		m.cancelPublicHealth = nil
+	}
+	m.publicEgressChecked = false
+	m.publicEgressError = ""
 }
 
 func (m *Manager) stopCoreLocked() error {
@@ -627,10 +617,8 @@ func (m *Manager) stopCoreLocked() error {
 	cancel := m.cancelCore
 	m.instance = nil
 	m.coreRunning.Store(false)
-	m.publicHealthEpoch++
+	m.stopSelectedPublicHealthLocked()
 	m.coreContext = nil
-	m.publicEgressChecked = false
-	m.publicEgressError = ""
 	m.cancelCore = nil
 	m.clearOpenVPNChallengeLocked()
 	var err error

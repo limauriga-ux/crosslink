@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/limauriga-ux/crosslink/internal/netroute"
 	"github.com/limauriga-ux/crosslink/internal/routetable"
 )
 
@@ -21,13 +22,9 @@ const networkPollInterval = 2 * time.Second
 // identity changes. It excludes tunnel/loopback interfaces and only includes
 // default routes, so route changes made by our own TUN or host-route management
 // cannot trigger a reconnect loop.
-func watchPhysicalNetwork(ctx context.Context, changes chan<- struct{}) {
+func watchPhysicalNetwork(ctx context.Context, changes chan<- struct{}, configState *daemonConfigState) {
 	rt := routetable.New("", networkPollInterval)
 	refreshFailed := false
-	if err := rt.RefreshNow(); err != nil {
-		log.Printf("[reconnect] initial physical-network snapshot failed; polling will retry: %v", err)
-		refreshFailed = true
-	}
 
 	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
@@ -41,7 +38,11 @@ func watchPhysicalNetwork(ctx context.Context, changes chan<- struct{}) {
 			log.Printf("[reconnect] physical-network snapshot recovered")
 			refreshFailed = false
 		}
-		return physicalNetworkSignature(rt.Entries())
+		ifaces, err := netroute.IPv4Interfaces()
+		if err != nil {
+			return "", false
+		}
+		return physicalNetworkSignatureFrom(rt.Entries(), ifaces, configState.Load().TUN.Name), true
 	}
 	runNetworkWatchLoop(ctx, ticker.C, snapshot, changes)
 }
@@ -89,40 +90,7 @@ func runNetworkWatchLoop(
 	}
 }
 
-func physicalNetworkSignature(entries []routetable.Entry) (string, bool) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return "", false
-	}
-	snapshots := make([]networkInterfaceSnapshot, 0, len(ifaces))
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		snapshot := networkInterfaceSnapshot{name: iface.Name, flags: iface.Flags}
-		for _, addr := range addrs {
-			host, _, ok := strings.Cut(addr.String(), "/")
-			if !ok {
-				host = addr.String()
-			}
-			ip := net.ParseIP(host)
-			if ip != nil && ip.To4() != nil {
-				snapshot.ipv4 = append(snapshot.ipv4, ip.To4())
-			}
-		}
-		snapshots = append(snapshots, snapshot)
-	}
-	return physicalNetworkSignatureFrom(entries, snapshots), true
-}
-
-type networkInterfaceSnapshot struct {
-	name  string
-	flags net.Flags
-	ipv4  []net.IP
-}
-
-func physicalNetworkSignatureFrom(entries []routetable.Entry, ifaces []networkInterfaceSnapshot) string {
+func physicalNetworkSignatureFrom(entries []routetable.Entry, ifaces []netroute.IPv4Interface, tunName string) string {
 	// This daemon's direct endpoint and host-route path is IPv4-only. A
 	// v6-only network therefore remains "unavailable" to this watcher until a
 	// usable IPv4 default route returns; that is intentional rather than a
@@ -130,11 +98,14 @@ func physicalNetworkSignatureFrom(entries []routetable.Entry, ifaces []networkIn
 	usableIfaces := make(map[string][]string)
 	parts := make([]string, 0, len(entries)+len(ifaces))
 	for _, iface := range ifaces {
-		if iface.flags&net.FlagUp == 0 || iface.flags&net.FlagLoopback != 0 || ignoredNetworkInterface(iface.name) {
+		// Windows gives the TUN its own /0. Rebuilding it for OpenVPN or
+		// public routing must not be mistaken for a physical hand-off.
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 ||
+			strings.EqualFold(iface.Name, tunName) || ignoredNetworkInterface(iface.Name) {
 			continue
 		}
-		ips := make([]string, 0, len(iface.ipv4))
-		for _, ip := range iface.ipv4 {
+		ips := make([]string, 0, len(iface.IPv4))
+		for _, ip := range iface.IPv4 {
 			if ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 				continue
 			}
@@ -144,7 +115,7 @@ func physicalNetworkSignatureFrom(entries []routetable.Entry, ifaces []networkIn
 			continue
 		}
 		sort.Strings(ips)
-		usableIfaces[iface.name] = ips
+		usableIfaces[iface.Name] = ips
 	}
 	addedIface := make(map[string]struct{})
 	for _, entry := range entries {
@@ -170,7 +141,7 @@ func physicalNetworkSignatureFrom(entries []routetable.Entry, ifaces []networkIn
 func ignoredNetworkInterface(name string) bool {
 	name = strings.ToLower(name)
 	for _, prefix := range []string{
-		"utun", "tun", "wg", "wireguard", "tap", "ipsec", "lo",
+		"utun", "tun", "wintun", "crosslink", "wg", "wireguard", "tap", "ipsec", "lo",
 		"docker", "br-", "veth", "virbr", "awdl", "llw", "anpi", "bridge",
 	} {
 		if strings.HasPrefix(name, prefix) {

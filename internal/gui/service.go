@@ -40,6 +40,7 @@ type Service struct {
 	runtimePathErr   error
 	authorizedUID    int
 	authorizedGID    int
+	hotspot          hotspotSession
 }
 
 // privilegedRunTimeout bounds osascript invocations that pop the admin
@@ -872,7 +873,17 @@ func (s *Service) daemonRunArgs(rootOnly bool) []string {
 
 func (s *Service) sendCmd(cmd daemonipc.Cmd) (*daemonipc.Response, error) {
 	cl := daemonipc.NewClient(s.socketPath())
-	return cl.Send(cmd)
+	if runtime.GOOS != "windows" {
+		return cl.Send(cmd)
+	}
+	switch cmd.Action {
+	case daemonipc.ActionReloadConfig, daemonipc.ActionOpenVPNConnect, daemonipc.ActionOpenVPNDisconnect:
+		return s.hotspot.withTunnelChange(func() (*daemonipc.Response, error) {
+			return cl.Send(cmd)
+		}, s.hotspotSource, s.hotspot.startLocked)
+	default:
+		return cl.Send(cmd)
+	}
 }
 
 func socketResult(resp *daemonipc.Response, err error) CommandResult {

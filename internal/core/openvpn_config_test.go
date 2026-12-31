@@ -456,18 +456,42 @@ func TestConnectOpenVPNSurvivesSelectedPublicProbeFailure(t *testing.T) {
 	runStartupProbe = func(context.Context, adapter.OutboundManager, adapter.DNSTransportManager, adapter.DNSRouter) error {
 		return nil
 	}
-	runSelectedProxyProbe = func(context.Context, adapter.OutboundManager, adapter.DNSTransportManager, adapter.DNSRouter) error {
-		return errors.New("selected proxy unavailable")
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	runSelectedProxyProbe = func(ctx context.Context, _ adapter.OutboundManager, _ adapter.DNSTransportManager, _ adapter.DNSRouter) error {
+		close(started)
+		select {
+		case <-ctx.Done():
+			close(cancelled)
+		case <-time.After(3 * time.Second):
+		}
+		return errors.New("stale health result")
 	}
 	manager := New(cfg)
 	t.Cleanup(func() { _ = manager.Disconnect() })
 	if err := manager.Start(); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial health probe did not start")
+	}
+	if status := manager.PublicProxyStatus(); !status.CoreRunning || status.SelectedHealthKnown {
+		t.Fatalf("startup waited for public HTTPS: %+v", status)
+	}
+	runSelectedProxyProbe = func(context.Context, adapter.OutboundManager, adapter.DNSTransportManager, adapter.DNSRouter) error {
+		return errors.New("selected proxy unavailable")
+	}
 	if err := manager.ConnectOpenVPN(openVPNCompileProfile(t), "", ""); err != nil {
 		t.Fatalf("OpenVPN inherited unrelated public failure: %v", err)
 	}
-	status := manager.PublicProxyStatus()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("rebuild did not cancel the previous public probe")
+	}
+	status := waitForSelectedHealth(t, manager)
 	if !status.CoreRunning || !status.SelectedHealthKnown || status.SelectedHealthy || !strings.Contains(status.SelectedError, "selected proxy unavailable") {
 		t.Fatalf("degraded unified status = %+v", status)
 	}

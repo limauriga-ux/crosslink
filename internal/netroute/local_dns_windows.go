@@ -13,6 +13,49 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// One IP Helper call yields addresses for all adapters. Interface.Addrs would
+// repeat this enumeration for every interface in each status request.
+func IPv4Interfaces() ([]IPv4Interface, error) {
+	const flags = windows.GAA_FLAG_SKIP_ANYCAST | windows.GAA_FLAG_SKIP_MULTICAST | windows.GAA_FLAG_SKIP_DNS_SERVER
+	head, err := adapterAddresses(windows.AF_INET, flags)
+	if err != nil {
+		return nil, err
+	}
+	var interfaces []IPv4Interface
+	for a := head; a != nil; a = a.Next {
+		iface := IPv4Interface{Name: windows.UTF16PtrToString(a.FriendlyName)}
+		if a.OperStatus == windows.IfOperStatusUp {
+			iface.Flags |= net.FlagUp
+		}
+		if a.IfType == windows.IF_TYPE_SOFTWARE_LOOPBACK {
+			iface.Flags |= net.FlagLoopback
+		}
+		for u := a.FirstUnicastAddress; u != nil; u = u.Next {
+			if ip := u.Address.IP().To4(); ip != nil {
+				iface.IPv4 = append(iface.IPv4, ip)
+			}
+		}
+		interfaces = append(interfaces, iface)
+	}
+	return interfaces, nil
+}
+
+func adapterAddresses(family, flags uint32) (*windows.IpAdapterAddresses, error) {
+	size := uint32(16 * 1024)
+	for range 3 {
+		buf := make([]byte, size)
+		head := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0]))
+		err := windows.GetAdaptersAddresses(family, flags, 0, head, &size)
+		if err == nil {
+			return head, nil
+		}
+		if err != windows.ERROR_BUFFER_OVERFLOW {
+			return nil, err
+		}
+	}
+	return nil, windows.ERROR_BUFFER_OVERFLOW
+}
+
 // CurrentLocalDNSServers returns the DNS servers configured on the Windows
 // network adapter named interfaceName (either static or DHCP-assigned) via
 // GetAdaptersAddresses. Loopback, unspecified, and link-local addresses are
@@ -28,25 +71,14 @@ func CurrentLocalDNSServers(interfaceName string) ([]netip.Addr, error) {
 	}
 
 	const flags = windows.GAA_FLAG_SKIP_ANYCAST | windows.GAA_FLAG_SKIP_MULTICAST | windows.GAA_FLAG_SKIP_UNICAST
-	var size uint32 = 16 * 1024
-	var buf []byte
-	for range 3 {
-		buf = make([]byte, size)
-		err = windows.GetAdaptersAddresses(windows.AF_UNSPEC, flags, 0, (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0])), &size)
-		if err == nil {
-			break
-		}
-		if err != windows.ERROR_BUFFER_OVERFLOW {
-			return nil, fmt.Errorf("query adapter DNS servers: %w", err)
-		}
-	}
+	head, err := adapterAddresses(windows.AF_UNSPEC, flags)
 	if err != nil {
 		return nil, fmt.Errorf("query adapter DNS servers: %w", err)
 	}
 
 	seen := make(map[netip.Addr]struct{})
 	var servers []netip.Addr
-	for aa := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0])); aa != nil; aa = aa.Next {
+	for aa := head; aa != nil; aa = aa.Next {
 		if int(aa.IfIndex) != target.Index && int(aa.Ipv6IfIndex) != target.Index {
 			continue
 		}

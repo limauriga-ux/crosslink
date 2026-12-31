@@ -436,7 +436,7 @@ func runWithContext(ctx context.Context) error {
 		// manager to reload it without requiring manual daemon repair.
 		log.Printf("[core] startup failed: %v", err)
 	}
-	if vpnMgr.PublicProxyStatus().CoreRunning {
+	if vpnMgr.CoreRunning() {
 		close(recoveryDone)
 	} else {
 		go func() {
@@ -507,7 +507,7 @@ func runWithContext(ctx context.Context) error {
 
 func recoverPublicCore(ctx context.Context, vm *vpnpkg.Manager, configState *daemonConfigState) {
 	for attempt := 1; ; attempt++ {
-		if ctx.Err() != nil || vm.PublicProxyStatus().CoreRunning {
+		if ctx.Err() != nil || vm.CoreRunning() {
 			return
 		}
 		delay := publicCoreRecoveryBackoff(attempt)
@@ -1398,7 +1398,7 @@ func startConnectionLoops(ctx context.Context, gen uint64, session *sessionCoord
 	splitRouteUpdates := make(chan splitRouteUpdate, 1)
 	go runSplitRouteUpdateLoop(ctx, vm, splitRouteUpdates)
 	networkChanges := make(chan struct{}, 1)
-	go watchPhysicalNetwork(ctx, networkChanges)
+	go watchPhysicalNetwork(ctx, networkChanges, configState)
 
 	// Keep the VPN session alive (like corplink-rs keep_alive_vpn).
 	// POST /vpn/report every 30 seconds to prevent server-side session expiry.

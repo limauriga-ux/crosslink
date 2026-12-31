@@ -67,25 +67,38 @@ type PublicProxyStatus struct {
 }
 
 func (m *Manager) PublicProxyStatus() PublicProxyStatus {
+	// Adapter and route enumeration can take much longer than reading the
+	// proxy graph. Never queue connect or authentication behind a status poll.
 	m.lifecycleMu.Lock()
-	defer m.lifecycleMu.Unlock()
-	ownership := inspectTUNOwnership(m.cfg.TUN.IP)
+	status := m.publicProxyStatusLocked()
+	tunIP := m.cfg.TUN.IP
+	m.lifecycleMu.Unlock()
+
+	ownership := inspectTUNOwnership(tunIP)
+	status.TUNEnabled = status.TUNEnabled && ownership.ownInterface != ""
+	status.SystemTUNInterface = ownership.ownInterface
+	status.ExternalTUNs = ownership.externalInterfaces
+	status.CompatibleTUNs = ownership.compatibleInterfaces
+	status.PublicRouteConflicts = ownership.publicRouteConflicts
+	captured := status.CoreRunning && status.TUNEnabled && status.ProxyAvailable && len(status.PublicRouteConflicts) == 0
+	status.SystemProxyEnabled = captured && (!status.SelectedHealthKnown || status.SelectedHealthy)
+	status.DNSProtected = captured && len(status.DNSEgressOutbounds) > 0
+	return status
+}
+
+func (m *Manager) publicProxyStatusLocked() PublicProxyStatus {
 	status := PublicProxyStatus{
-		CoreRunning:          m.instance != nil,
-		CoreStartError:       m.coreStartError,
-		TUNEnabled:           m.cfg.Core.TUNEnabled && ownership.ownInterface != "",
-		PublicProxySwitch:    m.cfg.Core.PublicProxyEnabled,
-		MixedAddr:            m.mixedAddr(),
-		SystemTUNInterface:   ownership.ownInterface,
-		ExternalTUNs:         ownership.externalInterfaces,
-		CompatibleTUNs:       ownership.compatibleInterfaces,
-		PublicRouteConflicts: ownership.publicRouteConflicts,
-		DNSServers:           append([]string(nil), m.cfg.DNS.Upstream...),
-		DomesticDirect:       m.cfg.Core.DomesticDirect,
-		SelectedHealthKnown:  m.publicEgressChecked,
-		SelectedHealthy:      m.publicEgressChecked && m.publicEgressError == "",
-		SelectedError:        m.publicEgressError,
-		DNSEgressOutbounds:   append([]string(nil), m.dnsEgressOutbounds...),
+		CoreRunning:         m.instance != nil,
+		CoreStartError:      m.coreStartError,
+		TUNEnabled:          m.cfg.Core.TUNEnabled,
+		PublicProxySwitch:   m.cfg.Core.PublicProxyEnabled,
+		MixedAddr:           m.mixedAddr(),
+		DNSServers:          append([]string(nil), m.cfg.DNS.Upstream...),
+		DomesticDirect:      m.cfg.Core.DomesticDirect,
+		SelectedHealthKnown: m.publicEgressChecked,
+		SelectedHealthy:     m.publicEgressChecked && m.publicEgressError == "",
+		SelectedError:       m.publicEgressError,
+		DNSEgressOutbounds:  append([]string(nil), m.dnsEgressOutbounds...),
 	}
 	if m.cfg.Core.DomesticDirect {
 		status.DomesticRuleSets = []string{domesticDomainRuleSetTag, domesticIPRuleSetTag}
@@ -116,8 +129,6 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 	status.SelectedOutbound = current.Tag()
 	status.SelectedType = current.Type()
 	status.ProxyAvailable = status.SelectedType != "direct" && status.SelectedType != "block" && status.SelectedType != "corplink"
-	selectedUsable := !status.SelectedHealthKnown || status.SelectedHealthy
-	status.SystemProxyEnabled = status.CoreRunning && status.TUNEnabled && status.ProxyAvailable && selectedUsable && len(status.PublicRouteConflicts) == 0
 	if !status.ProxyAvailable {
 		status.DNSMode = "direct-doh"
 	} else if len(status.DNSEgressOutbounds) > 1 {
@@ -125,7 +136,6 @@ func (m *Manager) PublicProxyStatus() PublicProxyStatus {
 	} else {
 		status.DNSMode = "proxy-doh"
 	}
-	status.DNSProtected = status.CoreRunning && status.TUNEnabled && status.ProxyAvailable && len(status.DNSEgressOutbounds) > 0 && len(status.PublicRouteConflicts) == 0
 	return status
 }
 
@@ -348,9 +358,8 @@ func (m *Manager) SelectProxy(groupTag, outboundTag string) error {
 		selector.SelectOutbound(previous)
 		return err
 	}
-	m.publicHealthEpoch++
 	m.resetPublicDNSPreferenceLocked()
-	m.refreshSelectedPublicHealthLocked()
+	m.startSelectedPublicHealthLoopLocked()
 	return nil
 }
 

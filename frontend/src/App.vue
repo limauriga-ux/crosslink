@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   BriefcaseBusiness,
   FlaskConical,
@@ -7,7 +7,9 @@ import {
   Home,
   Server,
   Settings,
+  Wifi,
 } from '@lucide/vue'
+import { System } from '@wailsio/runtime'
 import type { GlobalThemeOverrides } from 'naive-ui'
 import { api } from './api/client'
 import { useAppStore } from './stores/app'
@@ -16,11 +18,12 @@ import OverviewPage from './components/OverviewPage.vue'
 import CorpLinkPage from './components/CorpLinkPage.vue'
 import ProfilesPage from './components/ProfilesPage.vue'
 import OpenVPNPage from './components/OpenVPNPage.vue'
+import HotspotPage from './components/HotspotPage.vue'
 import TestsPage from './components/TestsPage.vue'
 import SettingsPage from './components/SettingsPage.vue'
 import type { VPNNode } from './types'
 
-type PageKey = 'overview' | 'corplink' | 'profiles' | 'openvpn' | 'tests' | 'settings'
+type PageKey = 'overview' | 'corplink' | 'profiles' | 'openvpn' | 'hotspot' | 'tests' | 'settings'
 
 const page = ref<PageKey>('overview')
 const store = useAppStore()
@@ -44,14 +47,16 @@ const themeOverrides: GlobalThemeOverrides = {
 let statusTimer: number | undefined
 let saveWindowTimer: number | undefined
 
-const nav = [
+const isWindows = ref(false)
+const nav = computed(() => [
   { key: 'overview' as PageKey, label: '概览', icon: Home },
   { key: 'corplink' as PageKey, label: 'CorpLink', icon: Server },
 	{ key: 'profiles' as PageKey, label: '公网代理', icon: Globe2 },
 	{ key: 'openvpn' as PageKey, label: 'OpenVPN', icon: BriefcaseBusiness },
+  ...(isWindows.value ? [{ key: 'hotspot' as const, label: '热点共享', icon: Wifi }] : []),
   { key: 'tests' as PageKey, label: '测试', icon: FlaskConical },
   { key: 'settings' as PageKey, label: '设置', icon: Settings },
-]
+])
 
 onMounted(async () => {
   window.addEventListener('resize', saveWindowSizeSoon)
@@ -59,6 +64,8 @@ onMounted(async () => {
   window.addEventListener('focus', onWindowFocus)
   saveWindowSizeSoon()
 
+  // The synchronous Wails environment cache may be empty during setup.
+  try { isWindows.value = (await System.Environment()).OS === 'windows' } catch { /* outside Wails */ }
   try { version.value = await api.getVersion() } catch { /* ignore outside Wails */ }
 
   // Load persisted window state (selected node and test targets).
@@ -277,6 +284,8 @@ function logout() {
               :key="item.key"
               class="nav-item"
               :class="{ active: page === item.key }"
+              :title="item.label"
+              :aria-label="item.label"
               @click="page = item.key"
             >
               <component :is="item.icon" :size="20" class="nav-icon" />
@@ -307,6 +316,7 @@ function logout() {
           <CorpLinkPage v-else-if="page === 'corplink'" @select-node="onNodeSelected" @relogin="logout" />
 		  <ProfilesPage v-else-if="page === 'profiles'" />
           <OpenVPNPage v-else-if="page === 'openvpn'" />
+          <HotspotPage v-else-if="page === 'hotspot'" />
           <TestsPage v-else-if="page === 'tests'" />
           <SettingsPage v-else-if="page === 'settings'" @logout="logout" />
         </main>
@@ -420,6 +430,8 @@ function logout() {
 /* Nav */
 .sidebar-nav {
   display: flex;
+  overflow-y: auto;
+  min-height: 0;
   flex-direction: column;
   gap: 2px;
   width: 100%;

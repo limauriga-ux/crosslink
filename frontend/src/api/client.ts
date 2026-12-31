@@ -4,6 +4,8 @@ import type {
   ConfigDocument,
   ConfigResponse,
   DaemonStatus,
+  HotspotSettings,
+  HotspotStatus,
   IPInfoResult,
   LaunchServiceRequest,
   LoginMethodsResult,
@@ -131,6 +133,33 @@ export const api = {
   },
   getVersion(): Promise<string> {
     return call('GetVersion')
+  },
+  checkHotspot(): Promise<HotspotStatus> {
+    return call('CheckHotspot')
+  },
+  getHotspotStatus(): Promise<HotspotStatus> {
+    return call('GetHotspotStatus')
+  },
+  getHotspotSettings(): Promise<HotspotSettings> {
+    return call('GetHotspotSettings')
+  },
+  saveHotspotSettings(ssid: string, password: string, reusePassword: boolean): Promise<HotspotSettings> {
+    return call('SaveHotspotSettings', ssid, password, reusePassword)
+  },
+  saveCurrentHotspotSettings(): Promise<HotspotSettings> {
+    return call('SaveCurrentHotspotSettings')
+  },
+  clearHotspotSettings(): Promise<void> {
+    return call('ClearHotspotSettings')
+  },
+  startHotspot(ssid: string, password: string, reusePassword: boolean): Promise<HotspotStatus> {
+    return call('StartHotspot', ssid, password, reusePassword)
+  },
+  stopHotspot(): Promise<HotspotStatus> {
+    return call('StopHotspot')
+  },
+  getHotspotPassword(ssid: string): Promise<string> {
+    return call('GetHotspotPassword', ssid)
   },
   getOpenVPNProfile(): Promise<OpenVPNProfileResult> {
     return call('GetOpenVPNProfile')

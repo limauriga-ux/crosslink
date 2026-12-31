@@ -68,6 +68,7 @@ pnpm-debug.log*
 # Local helper scripts / generated platform launchers
 *.bat
 *.ps1
+!/internal/gui/hotspot_windows.ps1
 
 
 # Reference checkout kept outside this repository

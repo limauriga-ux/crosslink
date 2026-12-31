@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
 	box "github.com/sagernet/sing-box"
@@ -204,6 +205,8 @@ func offlineSelectionConfig(t *testing.T) *appconfig.Config {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := appconfig.DefaultConfig()
+	// These tests strip all inbounds. Don't reserve the installed app's TUN.
+	cfg.TUN.Name = ""
 	cfg.Core.Profile = filepath.Join(dir, "profile.json")
 	cfg.Core.StateFile = filepath.Join(dir, "state.json")
 	cfg.Core.Rules = ""
@@ -222,6 +225,25 @@ func offlineSelectionConfig(t *testing.T) *appconfig.Config {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+func waitForSelectedHealth(t *testing.T, manager *Manager) PublicProxyStatus {
+	t.Helper()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		status := manager.PublicProxyStatus()
+		if status.SelectedHealthKnown {
+			return status
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("no health result for %q", status.SelectedOutbound)
+		case <-tick.C:
+		}
+	}
 }
 
 func TestSelectedProxyFailureKeepsCoreAndSelectionCanRecoverHealth(t *testing.T) {
@@ -272,7 +294,7 @@ func TestSelectedProxyFailureKeepsCoreAndSelectionCanRecoverHealth(t *testing.T)
 		t.Fatal(err)
 	}
 	initialInstance := manager.instance
-	status := manager.PublicProxyStatus()
+	status := waitForSelectedHealth(t, manager)
 	if !status.CoreRunning || !status.SelectedHealthKnown || status.SelectedHealthy || !strings.Contains(status.SelectedError, "unreachable edge-a") {
 		t.Fatalf("degraded startup status = %+v", status)
 	}
@@ -290,7 +312,7 @@ func TestSelectedProxyFailureKeepsCoreAndSelectionCanRecoverHealth(t *testing.T)
 	if selected := loadProxySelections(cfg)["Proxy"]; selected != "edge-b" {
 		t.Fatalf("saved degraded selection = %q", selected)
 	}
-	if status := manager.PublicProxyStatus(); !status.CoreRunning || status.SelectedHealthy || !strings.Contains(status.SelectedError, "unreachable edge-b") {
+	if status := waitForSelectedHealth(t, manager); !status.CoreRunning || status.SelectedHealthy || !strings.Contains(status.SelectedError, "unreachable edge-b") {
 		t.Fatalf("degraded selection status = %+v", status)
 	}
 	if err := manager.SelectProxy("Proxy", "edge-c"); err != nil {
@@ -299,10 +321,11 @@ func TestSelectedProxyFailureKeepsCoreAndSelectionCanRecoverHealth(t *testing.T)
 	if manager.instance != initialInstance || dnsProbes != 1 {
 		t.Fatalf("selection rebuilt core: same=%v dnsProbes=%d", manager.instance == initialInstance, dnsProbes)
 	}
+	status = waitForSelectedHealth(t, manager)
 	if strings.Join(selectedProbes, ",") != "edge-a,edge-b,edge-c" {
 		t.Fatalf("selected probes = %v", selectedProbes)
 	}
-	if status := manager.PublicProxyStatus(); !status.CoreRunning || !status.SelectedHealthy || status.SelectedError != "" || status.SelectedOutbound != "edge-c" {
+	if !status.CoreRunning || !status.SelectedHealthy || status.SelectedError != "" || status.SelectedOutbound != "edge-c" {
 		t.Fatalf("recovered status = %+v", status)
 	}
 }

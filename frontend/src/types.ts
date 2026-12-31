@@ -10,6 +10,19 @@ export interface ConfigDocument {
   log: { level: string; file: string; max_size: string; max_age: number }
 }
 
+export interface HotspotSettings {
+  ssid: string
+}
+
+export interface HotspotStatus {
+  state: 'off' | 'ready' | 'starting' | 'on' | 'stopping' | 'restarting'
+  interface?: string
+  ssid?: string
+  clients: number
+  limit: number
+  error?: string
+}
+
 export interface OpenVPNImportRequest {
   ovpn_path: string
   ca_path?: string

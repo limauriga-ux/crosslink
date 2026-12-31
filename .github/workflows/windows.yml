@@ -41,27 +41,20 @@ jobs:
           WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
           go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
 
+      # cmd/gui embeds the frontend and daemon, which are absent on a clean checkout.
+      - name: Build Windows x64 package
+        env:
+          ALLOW_PRERELEASE_NETWORK_DEPS: '1'
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/build_wails.sh --target windows --arch amd64 --skip-tests --clean
+
       - name: Run Windows Go tests and vet
         env:
           SINGBOX_TAGS: with_gvisor,with_quic,with_wireguard,with_openvpn,with_utls,badlinkname,tfogo_checklinkname0
           SINGBOX_LDFLAGS: -checklinkname=0
         run: |
-          PKGS="$(go list ./... | sed '/\/cmd\/gui$/d')"
-          go vet -tags "$SINGBOX_TAGS" $PKGS
-          go test -tags "$SINGBOX_TAGS" -ldflags "$SINGBOX_LDFLAGS" $PKGS
-
-      - name: Build Windows x64 package
-        env:
-          ALLOW_PRERELEASE_NETWORK_DEPS: '1'
-        run: |
-          VER="${{ github.event.inputs.version }}"
-          if [ -z "$VER" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          if [ -z "$VER" ]; then
-            VER="dev"
-          fi
-          VERSION="$VER" ./scripts/build_wails.sh --target windows --arch amd64 --skip-tests --clean
+          go vet -tags "$SINGBOX_TAGS" ./...
+          go test -tags "$SINGBOX_TAGS" -ldflags "$SINGBOX_LDFLAGS" ./...
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4

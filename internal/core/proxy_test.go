@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 )
@@ -66,13 +67,7 @@ func TestProxyGroupsAndSelection(t *testing.T) {
 	if groups[0].Selected != "edge-b" {
 		t.Fatalf("selected = %q, want edge-b", groups[0].Selected)
 	}
-	stateInfo, err := os.Stat(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stateInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("proxy state permissions = %o, want 600", stateInfo.Mode().Perm())
-	}
+	testutil.CheckMode(t, statePath, 0o600)
 	if err := manager.Reload(cfg); err != nil {
 		t.Fatal(err)
 	}

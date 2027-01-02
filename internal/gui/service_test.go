@@ -16,6 +16,7 @@ import (
 
 	"github.com/limauriga-ux/crosslink/internal/config"
 	"github.com/limauriga-ux/crosslink/internal/profile"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 type fakeRunner struct {
@@ -43,15 +44,15 @@ func (r *fakeRunner) Run(ctx context.Context, req RunRequest) RunResult {
 
 func TestDaemonCommandsUseConfiguredBinaryAndConfig(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	runner := &fakeRunner{next: RunResult{OK: true, Stdout: "daemon started (pid 1234)\n"}}
 	svc := NewService(Options{
-		DaemonPath: "/tmp/crosslink-daemon",
-		ConfigPath: "/tmp/config.json",
+		DaemonPath: filepath.Join(home, executableName("crosslink-daemon")),
+		ConfigPath: filepath.Join(home, "config.json"),
 		Runner:     runner,
 	})
 	runner.after = func(req RunRequest) {
-		if strings.Contains(strings.Join(req.Args, " "), "/tmp/config.json") {
+		if strings.Contains(strings.Join(req.Args, " "), filepath.Join(home, "config.json")) {
 			_ = os.MkdirAll(filepath.Dir(svc.pidPath), 0755)
 			_ = os.WriteFile(svc.pidPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)
 		}
@@ -70,7 +71,7 @@ func TestDaemonCommandsUseConfiguredBinaryAndConfig(t *testing.T) {
 		if runner.calls[0].Path != "osascript" {
 			t.Fatalf("start path = %q, want osascript", runner.calls[0].Path)
 		}
-		if got := strings.Join(runner.calls[0].Args, " "); !strings.Contains(got, darwinPrivilegedHelperPath) || strings.Contains(got, " start ") || !strings.Contains(got, "/tmp/config.json") || !strings.Contains(got, "--user-uid") || !strings.Contains(got, "administrator privileges") {
+		if got := strings.Join(runner.calls[0].Args, " "); !strings.Contains(got, darwinPrivilegedHelperPath) || strings.Contains(got, " start ") || !strings.Contains(got, filepath.Join(home, "config.json")) || !strings.Contains(got, "--user-uid") || !strings.Contains(got, "administrator privileges") {
 			t.Fatalf("start args = %q, want privileged managed helper", got)
 		}
 		if runner.calls[1].Path != "osascript" {
@@ -81,14 +82,21 @@ func TestDaemonCommandsUseConfiguredBinaryAndConfig(t *testing.T) {
 		}
 		return
 	}
-	if got := strings.Join(runner.calls[0].Args, " "); !strings.Contains(got, "-c /tmp/config.json --pid-file ") || strings.Contains(got, "start") {
+	args := "-c " + filepath.Join(home, "config.json") + " --pid-file " + filepath.Join(home, ".crosslink", "crosslink.pid")
+	if got := strings.Join(runner.calls[0].Args, " "); !strings.HasPrefix(got, args) {
 		t.Fatalf("start args = %q", got)
 	}
-	if got := strings.Join(runner.calls[1].Args, " "); !strings.Contains(got, "stop -c /tmp/config.json --pid-file ") {
+	if got := strings.Join(runner.calls[1].Args, " "); !strings.HasPrefix(got, "stop "+args) {
 		t.Fatalf("stop args = %q", got)
 	}
-	if runner.calls[0].Path != "/tmp/crosslink-daemon" {
-		t.Fatalf("daemon path = %q", runner.calls[0].Path)
+	wantPath := filepath.Join(home, "crosslink-daemon")
+	if runtime.GOOS == "windows" {
+		wantPath = filepath.Join(os.Getenv("ProgramData"), "CrossLink", "crosslink-daemon.exe")
+	}
+	for _, call := range runner.calls {
+		if call.Path != wantPath {
+			t.Fatalf("daemon path = %q, want %q", call.Path, wantPath)
+		}
 	}
 }
 
@@ -133,9 +141,9 @@ func TestCommandResultPrefersCommandOutputOverGenericExitStatus(t *testing.T) {
 
 func TestStartDaemonReturnsSuccessWhenStatusIsAlreadyRunning(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	runner := &fakeRunner{}
-	svc := NewService(Options{DaemonPath: "/tmp/crosslink-daemon", ConfigPath: "/tmp/config.json", Runner: runner})
+	svc := NewService(Options{ConfigPath: filepath.Join(home, "config.json"), Runner: runner})
 	if err := os.MkdirAll(filepath.Dir(svc.pidPath), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +165,13 @@ func TestStartDaemonReturnsSuccessWhenStatusIsAlreadyRunning(t *testing.T) {
 
 func TestStartDaemonTreatsAlreadyRunningCommandErrorAsRunningStatus(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	runner := &fakeRunner{
 		results: []RunResult{
 			{OK: false, Stderr: "daemon already running (pid 1234)\n", Error: "exit status 1", ExitCode: 1},
 		},
 	}
-	svc := NewService(Options{DaemonPath: "/tmp/crosslink-daemon", ConfigPath: "/tmp/config.json", Runner: runner})
+	svc := NewService(Options{ConfigPath: filepath.Join(home, "config.json"), Runner: runner})
 	runner.after = func(req RunRequest) {
 		_ = os.MkdirAll(filepath.Dir(svc.pidPath), 0755)
 		_ = os.WriteFile(svc.pidPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)
@@ -197,7 +205,7 @@ func TestStartDaemonFailsWhenDaemonNeverBecomesRunning(t *testing.T) {
 }
 
 func TestGetDaemonStatusReadsPidFileDirectly(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	runner := &fakeRunner{next: RunResult{Stdout: "daemon not running\n"}}
 	svc := NewService(Options{DaemonPath: "/tmp/crosslink-daemon", Runner: runner})
 	if err := os.MkdirAll(filepath.Dir(svc.pidPath), 0755); err != nil {
@@ -216,15 +224,24 @@ func TestGetDaemonStatusReadsPidFileDirectly(t *testing.T) {
 	}
 }
 
-func TestGetDaemonStatusFallsBackToLiveSocket(t *testing.T) {
-	// macOS caps Unix domain socket paths at 104 bytes; t.TempDir() includes
-	// the test name and can exceed the limit.
-	tmp, err := os.MkdirTemp("/tmp", "cl-sock-")
+// t.TempDir includes the test name, which can exceed the Unix socket path limit.
+func useSocketHome(t *testing.T) string {
+	t.Helper()
+	base := ""
+	if runtime.GOOS == "darwin" {
+		base = "/tmp"
+	}
+	home, err := os.MkdirTemp(base, "cl-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
-	t.Setenv("HOME", tmp)
+	t.Cleanup(func() { os.RemoveAll(home) })
+	testutil.SetHome(t, home)
+	return home
+}
+
+func TestGetDaemonStatusFallsBackToLiveSocket(t *testing.T) {
+	useSocketHome(t)
 	svc := NewService(Options{DaemonPath: "/tmp/crosslink-daemon", Runner: &fakeRunner{}})
 	if err := os.MkdirAll(filepath.Dir(svc.socketPath()), 0o755); err != nil {
 		t.Fatal(err)
@@ -286,18 +303,12 @@ func TestLoadConfigCreatesSecureDefaultWhenMissing(t *testing.T) {
 	if !doc.Config.Core.TUNEnabled || doc.Config.Corplink.InsecureSkipVerify {
 		t.Fatalf("insecure default config = %+v", doc.Config)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("default config was not written: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("config permissions = %o, want 600", info.Mode().Perm())
-	}
+	testutil.CheckMode(t, path, 0o600)
 }
 
 func TestSaveConfigRollsBackWhenCoreReloadFails(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	configPath := filepath.Join(home, ".crosslink", "config.json")
 	svc := NewService(Options{ConfigPath: configPath, Runner: &fakeRunner{}})
 
@@ -335,7 +346,7 @@ func newStaleHelperService(t *testing.T, runner *fakeRunner) *Service {
 		t.Skip("privileged helper refresh is darwin-only")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	daemonBytes := []byte("staged-daemon")
 	sum := sha256.Sum256(daemonBytes)
 	daemonPath := filepath.Join(home, ".crosslink", "bin", "crosslink-daemon")
@@ -400,7 +411,7 @@ func TestSaveConfigRefusesWriteWhenHelperRefreshFails(t *testing.T) {
 
 func TestStartDaemonCreatesUserWritableConfigBeforePrivilegeEscalation(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	path := filepath.Join(home, ".crosslink", "config.json")
 	runner := &fakeRunner{next: RunResult{OK: true, Stdout: "daemon started (pid 1234)\n"}}
 	svc := NewService(Options{
@@ -428,7 +439,7 @@ func TestStartDaemonCreatesUserWritableConfigBeforePrivilegeEscalation(t *testin
 
 func TestSaveProxyProfileRollsBackWhenCoreReloadFails(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	configPath := filepath.Join(home, ".crosslink", "config.json")
 	profilePath := filepath.Join(home, ".crosslink", "proxy.json")
 	svc := NewService(Options{ConfigPath: configPath, Runner: &fakeRunner{}})
@@ -460,7 +471,7 @@ func TestSaveProxyProfileRollsBackWhenCoreReloadFails(t *testing.T) {
 
 func TestGetProxyGroupsFallsBackToProfilePreview(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	configPath := filepath.Join(home, ".crosslink", "config.json")
 	profilePath := filepath.Join(home, ".crosslink", "proxy.json")
 	statePath := filepath.Join(home, ".crosslink", "proxy-state.json")
@@ -502,7 +513,7 @@ func TestRulePlanResultUsesEmptyArraysInsteadOfNull(t *testing.T) {
 
 func TestRulePlanPersistsOutsideSubscriptionAndValidatesTargets(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	configPath := filepath.Join(home, ".crosslink", "config.json")
 	profilePath := filepath.Join(home, ".crosslink", "proxy.json")
 	rulesPath := filepath.Join(home, ".crosslink", "rules.json")

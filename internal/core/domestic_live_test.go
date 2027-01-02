@@ -8,6 +8,7 @@ import (
 	"time"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 // Opt in to exercising the actual publisher and the built core's HTTP transport.
@@ -17,7 +18,7 @@ func TestLiveOfficialDomesticRuleUpdate(t *testing.T) {
 		t.Skip("requires access to the official upstream rule files")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := appconfig.DefaultConfig()
 	cfg.Core.Profile = ""
 	cfg.Core.Rules = ""

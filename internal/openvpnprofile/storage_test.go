@@ -4,8 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestManagedStorageUsesSecurePermissionsAndRoundTrips(t *testing.T) {
@@ -19,17 +22,11 @@ func TestManagedStorageUsesSecurePermissionsAndRoundTrips(t *testing.T) {
 		path string
 		perm os.FileMode
 	}{
-		{dataDir, 0o700},
-		{filepath.Dir(path), 0o700},
+		{dataDir, os.ModeDir | 0o700},
+		{filepath.Dir(path), os.ModeDir | 0o700},
 		{path, 0o600},
 	} {
-		info, err := os.Stat(item.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != item.perm {
-			t.Fatalf("%s permissions = %o, want %o", item.path, info.Mode().Perm(), item.perm)
-		}
+		testutil.CheckMode(t, item.path, item.perm)
 	}
 	loaded, err := LoadManaged(dataDir, path)
 	if err != nil {
@@ -123,6 +120,14 @@ func TestLoadManagedRejectsInsecurePermissions(t *testing.T) {
 	}
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		// Chmod only changes the read-only attribute here. Synthetic group
+		// and other bits do not describe the NTFS access control list.
+		if _, err := LoadManaged(dataDir, path); err != nil {
+			t.Fatalf("Windows profile rejected due to synthetic mode bits: %v", err)
+		}
+		return
 	}
 	if _, err := LoadManaged(dataDir, path); err == nil || !strings.Contains(err.Error(), "expose private key") {
 		t.Fatalf("insecure permission error = %v", err)

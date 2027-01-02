@@ -33,11 +33,13 @@ func TestCrashLogPath(t *testing.T) {
 }
 
 func TestConfigureCrashOutputCreatesAndTruncatesOversizedFile(t *testing.T) {
-	t.Cleanup(func() {
-		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
-	})
-
 	dir := t.TempDir()
+	// Cleanup is LIFO: release the runtime's duplicated Windows handle first.
+	t.Cleanup(func() {
+		if err := debug.SetCrashOutput(nil, debug.CrashOptions{}); err != nil {
+			t.Error(err)
+		}
+	})
 	crashPath := filepath.Join(dir, "crosslink-crash.log")
 
 	if err := configureCrashOutput(crashPath); err != nil {

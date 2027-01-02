@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestEnsureDomesticRuleSetsInstallsBundledBinaryFiles(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "rulesets")
 	cfg := domesticRuleSetTestConfig(t, dir)
 	ruleSets, err := ensureDomesticRuleSets(cfg)
@@ -34,13 +35,7 @@ func TestEnsureDomesticRuleSetsInstallsBundledBinaryFiles(t *testing.T) {
 		if !bytes.Equal(content, bundled) {
 			t.Fatalf("%s content differs from bundle", item.name)
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("%s permissions = %o", item.name, info.Mode().Perm())
-		}
+		testutil.CheckMode(t, path, 0o600)
 		definition := ruleSets[index].(map[string]any)
 		if definition["tag"] != item.tag || definition["format"] != "binary" || definition["path"] != path {
 			t.Fatalf("definition = %#v", definition)
@@ -50,7 +45,7 @@ func TestEnsureDomesticRuleSetsInstallsBundledBinaryFiles(t *testing.T) {
 
 func TestEnsureDomesticRuleSetsRepairsInsecureDirectoryPermissions(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "rulesets")
 	cfg := domesticRuleSetTestConfig(t, dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -59,18 +54,12 @@ func TestEnsureDomesticRuleSetsRepairsInsecureDirectoryPermissions(t *testing.T)
 	if _, err := ensureDomesticRuleSets(cfg); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o700 {
-		t.Fatalf("rule-set directory permissions = %o", info.Mode().Perm())
-	}
+	testutil.CheckMode(t, dir, os.ModeDir|0o700)
 }
 
 func TestEnsureDomesticRuleSetsRepairsCorruptBundledCache(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "rulesets")
 	cfg := domesticRuleSetTestConfig(t, dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -96,19 +85,13 @@ func TestEnsureDomesticRuleSetsRepairsCorruptBundledCache(t *testing.T) {
 		if !bytes.Equal(cached, bundled) {
 			t.Fatalf("%s corrupt cache survived repair", item.name)
 		}
-		info, err := os.Stat(filepath.Join(dir, item.name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("%s permissions = %o", item.name, info.Mode().Perm())
-		}
+		testutil.CheckMode(t, filepath.Join(dir, item.name), 0o600)
 	}
 }
 
 func TestEnsureDomesticRuleSetsRejectsCrossLinkDataSymlink(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(home, ".crosslink")); err != nil {
 		t.Fatal(err)
@@ -124,7 +107,7 @@ func TestEnsureDomesticRuleSetsRejectsCrossLinkDataSymlink(t *testing.T) {
 
 func TestEnsureDomesticRuleSetsRejectsEscapingNestedSymlink(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dataDir := filepath.Join(home, ".crosslink")
 	if err := os.Mkdir(dataDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -172,13 +155,7 @@ func TestWriteRuleSetIfChangedRepairsInsecurePermissions(t *testing.T) {
 	if err := writeRuleSetIfChanged(root, filepath.Base(path), content); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		t.Fatalf("repaired cache mode = %v", info.Mode())
-	}
+	testutil.CheckMode(t, path, 0o600)
 }
 
 func TestWriteRuleSetIfChangedReplacesSymlinkWithoutTouchingTarget(t *testing.T) {
@@ -195,13 +172,7 @@ func TestWriteRuleSetIfChangedReplacesSymlinkWithoutTouchingTarget(t *testing.T)
 	if err := writeRuleSetIfChanged(root, filepath.Base(path), []byte("bundled-content")); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		t.Fatalf("replacement mode = %v", info.Mode())
-	}
+	testutil.CheckMode(t, path, 0o600)
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

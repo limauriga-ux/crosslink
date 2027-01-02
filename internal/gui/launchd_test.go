@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestLaunchDaemonPlistUsesFixedRuntimeAndIdentityArguments(t *testing.T) {
@@ -42,7 +45,7 @@ func TestLaunchDaemonPlistUsesFixedRuntimeAndIdentityArguments(t *testing.T) {
 
 func TestInstallLaunchServicePinsAndCopiesStagedDaemon(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	runner := &fakeRunner{}
 	source, digest := testDaemonSource(t)
 	privileged := filepath.Join(t.TempDir(), "root-helper")
@@ -63,6 +66,16 @@ func TestInstallLaunchServicePinsAndCopiesStagedDaemon(t *testing.T) {
 	})
 	if !res.OK {
 		t.Fatalf("InstallLaunchService = %+v, want OK", res)
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		if len(runner.calls) != 1 || runner.calls[0].Path != source ||
+			!strings.HasPrefix(strings.Join(runner.calls[0].Args, " "), "install-service -c "+svc.configPath+" --pid-file "+svc.pidPath) {
+			t.Fatalf("service install calls = %+v", runner.calls)
+		}
+		if _, err := config.LoadConfig(svc.configPath); err != nil {
+			t.Fatalf("first install did not create a usable config: %v", err)
+		}
+		return
 	}
 	if len(runner.calls) != 1 || runner.calls[0].Path != "osascript" {
 		t.Fatalf("runner calls = %+v", runner.calls)
@@ -102,7 +115,7 @@ func TestStartLaunchServiceReinstallsStaleDefinition(t *testing.T) {
 		"administrator privileges",
 		"launchctl bootstrap system '" + darwinLaunchDaemonPath + "'",
 		"launchctl kickstart -k 'system/" + darwinServiceLabel + "'",
-		privileged,
+		strings.ReplaceAll(privileged, `\`, `\\`),
 	} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("start args missing %q:\n%s", want, args)
@@ -248,6 +261,50 @@ func TestManagedLaunchRequestRejectsMalformedConfigRoot(t *testing.T) {
 	}
 	if len(runner.calls) != 0 {
 		t.Fatalf("privileged runner called for malformed path: %+v", runner.calls)
+	}
+}
+
+func TestWindowsStaleServiceRefreshDoesNotReenterInstall(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows service refresh")
+	}
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installFailure=%t", fail), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.json")
+			original := []byte(`{"core":{"mixed_port":12345}}`)
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			source, digest := testDaemonSource(t)
+			runner := &fakeRunner{results: []RunResult{
+				{OK: true, Stdout: "STATE : 4 RUNNING"},
+				{OK: !fail, Stderr: "service result"},
+			}}
+			runner.after = func(req RunRequest) {
+				if len(runner.calls) > 2 {
+					t.Fatal("recursive service refresh")
+				}
+				if b, err := os.ReadFile(path); err != nil || string(b) != string(original) {
+					t.Fatal("configuration changed before the service was updated")
+				}
+			}
+			s := NewService(Options{ConfigPath: path, DaemonPath: source, DaemonSHA256: digest, PrivilegedDaemonPath: filepath.Join(dir, "old.exe"), Runner: runner})
+			cfg := config.DefaultConfig()
+			cfg.Core.MixedPort = 23456
+			res := s.SaveConfig("", cfg)
+			if res.OK == fail || len(runner.calls) != 2 || runner.calls[1].Path != source || runner.calls[1].Args[0] != "install-service" {
+				t.Fatalf("refresh result=%+v calls=%+v", res, runner.calls)
+			}
+			want := 23456
+			if fail {
+				want = 12345
+			}
+			saved, err := config.LoadConfig(path)
+			if err != nil || saved.Core.MixedPort != want {
+				t.Fatalf("incorrect config after refresh, expected port %d (err=%v)", want, err)
+			}
+		})
 	}
 }
 

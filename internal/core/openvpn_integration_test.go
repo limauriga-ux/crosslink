@@ -11,6 +11,7 @@ import (
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
 	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 	"math/big"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,7 @@ func TestOpenVPNLoopbackLifecycle(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := appconfig.DefaultConfig()
 	if err := cfg.BindConfigPath(filepath.Join(home, ".crosslink", "config.json")); err != nil {
 		t.Fatal(err)

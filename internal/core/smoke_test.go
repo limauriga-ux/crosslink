@@ -13,6 +13,7 @@ import (
 	"time"
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestEmbeddedCoreMixedInboundRoutesWithoutCorporateTunnel(t *testing.T) {
@@ -65,7 +66,7 @@ func TestEmbeddedCoreMixedInboundRoutesWithoutCorporateTunnel(t *testing.T) {
 
 func TestEmbeddedCoreMixedInboundExplicitRuleOverridesCorporateClaim(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dataDir := filepath.Join(home, ".crosslink")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -128,7 +129,7 @@ func TestEmbeddedCoreMixedInboundExplicitRuleOverridesCorporateClaim(t *testing.
 }
 func TestDisconnectCorpLinkKeepsPublicCoreAndOpenVPN(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := appconfig.DefaultConfig()
 	if err := cfg.BindConfigPath(filepath.Join(home, ".crosslink", "config.json")); err != nil {
 		t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
 	"github.com/limauriga-ux/crosslink/internal/profile"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
@@ -25,7 +26,7 @@ type adversarialRouteDecision struct {
 
 func TestDomesticRoutingAdversarialPriorityMatrix(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestDomesticRoutingAdversarialPriorityMatrix(t *testing.T) {
 
 func TestPublicServerClaimCannotOverrideExplicitProfileRoute(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -199,7 +200,7 @@ func TestPublicServerClaimCannotOverrideExplicitProfileRoute(t *testing.T) {
 
 func TestMixedInboundIgnoresUndeclaredCorporateClaim(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -246,7 +247,7 @@ func TestMixedInboundIgnoresUndeclaredCorporateClaim(t *testing.T) {
 
 func TestDomesticRoutingDisabledLeavesNoRuleSetFallback(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -280,7 +281,7 @@ func TestDomesticRoutingDisabledLeavesNoRuleSetFallback(t *testing.T) {
 
 func TestDomesticRoutingReloadValidationKeepsLiveCore(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -321,7 +322,7 @@ func TestDomesticRoutingReloadValidationKeepsLiveCore(t *testing.T) {
 
 func TestDomesticRoutingReloadStartFailureRestoresPreviousCore(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -365,7 +366,7 @@ func TestDomesticRoutingReloadStartFailureRestoresPreviousCore(t *testing.T) {
 
 func TestDomesticRoutingInvalidCacheFailsBeforeCoreStarts(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

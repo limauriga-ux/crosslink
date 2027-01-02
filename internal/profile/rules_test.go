@@ -1,10 +1,11 @@
 package profile
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestCompileRulePlanUsesStrictClashSyntax(t *testing.T) {
@@ -79,13 +80,7 @@ func TestRulePlanPersistsSeparatelyWithSecurePermissions(t *testing.T) {
 	if loaded.Version != RulePlanVersion || len(loaded.Prepend) != 1 || len(loaded.Append) != 1 {
 		t.Fatalf("loaded plan = %+v", loaded)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("rule plan permissions = %o, want 600", info.Mode().Perm())
-	}
+	testutil.CheckMode(t, path, 0o600)
 }
 
 func TestInspectRuleContextPreservesProfileOrder(t *testing.T) {

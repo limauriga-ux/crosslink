@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestEnsureWritesEmbeddedDaemonAndSkipsMatchingFile(t *testing.T) {
@@ -25,12 +27,9 @@ func TestEnsureWritesEmbeddedDaemonAndSkipsMatchingFile(t *testing.T) {
 	if !replaced {
 		t.Fatalf("replaced = false on first install, want true")
 	}
-	info, err := os.Stat(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm()&0111 == 0 {
-		t.Fatalf("installed daemon is not executable: %v", info.Mode())
+	testutil.CheckMode(t, dst, 0o755)
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "daemon-v1" {
+		t.Fatalf("wrong installed binary: %q, %v", got, err)
 	}
 	path, replaced, err = Ensure(src, dst)
 	if err != nil {

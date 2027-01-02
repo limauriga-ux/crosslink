@@ -67,28 +67,38 @@ func (s *Service) InstallLaunchService(req LaunchServiceRequest) CommandResult {
 	if err != nil {
 		return CommandResult{OK: false, Summary: err.Error()}
 	}
+	if runtime.GOOS == "windows" {
+		return s.installWindowsLaunchService(managed)
+	}
 	if res := s.EnsureUserConfig(managed.ConfigPath); !res.OK {
 		return res
 	}
 	switch runtime.GOOS {
 	case "darwin":
 		return s.installDarwinLaunchService(managed)
-	case "windows":
-		if err := validateDaemonSource(s.daemonSourcePath, s.daemonSHA256); err != nil {
-			return CommandResult{OK: false, Summary: err.Error()}
-		}
-		args := append([]string{"install-service"}, s.daemonRunArgs(false)...)
-		res := s.sourceCommandWithTimeout(privilegedRunTimeout, args...)
-		if res.OK {
-			s.daemonReplaced = false
-		}
-		return res
 	case "linux":
 		args := append([]string{"install-service"}, s.daemonRunArgs(false)...)
 		return s.sourceCommand(args...)
 	default:
 		return CommandResult{OK: false, Summary: "service install is not supported on this platform"}
 	}
+}
+
+func (s *Service) installWindowsLaunchService(managed LaunchServiceRequest) CommandResult {
+	if err := validateDaemonSource(s.daemonSourcePath, s.daemonSHA256); err != nil {
+		return CommandResult{OK: false, Summary: err.Error()}
+	}
+	// SaveConfig refreshes a stale service. Calling it here would re-enter
+	// installation and reload the daemon we are about to replace.
+	if res := s.prepareInstallConfig(managed.ConfigPath); !res.OK {
+		return res
+	}
+	args := append([]string{"install-service"}, s.daemonRunArgs(false)...)
+	res := s.sourceCommandWithTimeout(privilegedRunTimeout, args...)
+	if res.OK {
+		s.daemonReplaced = false
+	}
+	return res
 }
 
 func (s *Service) StartLaunchService(req LaunchServiceRequest) CommandResult {

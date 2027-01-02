@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/limauriga-ux/crosslink/internal/daemonipc"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestOpenVPNStatusResultMapsChallengeAndArrays(t *testing.T) {
@@ -60,12 +61,7 @@ func TestOpenVPNStatusResultPreservesDaemonErrors(t *testing.T) {
 }
 
 func TestPrepareOpenVPNChallengeSendsDaemonAction(t *testing.T) {
-	home, err := os.MkdirTemp("/tmp", "cl-gui-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	t.Setenv("HOME", home)
+	home := useSocketHome(t)
 	service := NewService(Options{Runner: &fakeRunner{}})
 	if err := os.MkdirAll(filepath.Join(home, ".crosslink"), 0o700); err != nil {
 		t.Fatal(err)
@@ -94,12 +90,7 @@ func TestPrepareOpenVPNChallengeSendsDaemonAction(t *testing.T) {
 // atomic profile-removal action.
 func newOpenVPNGuardService(t *testing.T, active bool) (*Service, string) {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "cl-gui-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	t.Setenv("HOME", home)
+	home := useSocketHome(t)
 	svc := NewService(Options{Runner: &fakeRunner{}})
 	if err := os.MkdirAll(filepath.Join(home, ".crosslink"), 0o700); err != nil {
 		t.Fatal(err)
@@ -173,7 +164,7 @@ func TestRemoveOpenVPNProfileProceedsWhenDaemonReportsInactive(t *testing.T) {
 
 func TestRemoveOpenVPNProfileWithoutDaemonSkipsActivityGuard(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	svc := NewService(Options{Runner: &fakeRunner{}})
 	if err := os.MkdirAll(filepath.Join(home, ".crosslink"), 0o700); err != nil {
 		t.Fatal(err)

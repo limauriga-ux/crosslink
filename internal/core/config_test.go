@@ -15,6 +15,7 @@ import (
 	appconfig "github.com/limauriga-ux/crosslink/internal/config"
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
 	"github.com/limauriga-ux/crosslink/internal/profile"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
@@ -23,7 +24,7 @@ import (
 
 func TestCompileConfigOwnsSystemLayers(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := appconfig.DefaultConfig()
 	cfg.Core.Profile = ""
 	cfg.Core.Rules = ""
@@ -77,7 +78,7 @@ func TestCompileConfigOwnsSystemLayers(t *testing.T) {
 }
 func TestPublicProxySwitchKeepsEnterpriseRoutesDirect(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestCorporateDNSPolicyRequiresConnectedExplicitScope(t *testing.T) {
 
 func TestCompileConfigScopesCorporatePriorityByInbound(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	profilePath := filepath.Join(dir, "proxy.json")
 	if err := os.WriteFile(profilePath, []byte(`{
 		"outbounds":[
@@ -215,7 +216,7 @@ func TestCompileConfigScopesCorporatePriorityByInbound(t *testing.T) {
 
 func TestCompileConfigDerivesCorporateDomainScopeFromExplicitRules(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	profilePath := filepath.Join(dir, "proxy.json")
 	rulesPath := filepath.Join(dir, "rules.json")
 	if err := os.WriteFile(profilePath, []byte(`{
@@ -263,7 +264,7 @@ func TestCompileConfigLetsSingTunAllocateDarwinInterface(t *testing.T) {
 		t.Skip("darwin-specific TUN naming")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := appconfig.DefaultConfig()
 	cfg.Core.Profile = ""
 	cfg.Core.Rules = ""
@@ -314,7 +315,7 @@ func TestCompileConfigPreservesExplicitDarwinInterface(t *testing.T) {
 		t.Skip("darwin-specific TUN naming")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := appconfig.DefaultConfig()
 	cfg.Core.Profile = ""
 	cfg.Core.Rules = ""
@@ -339,7 +340,7 @@ func TestCompileConfigPreservesExplicitDarwinInterface(t *testing.T) {
 
 func TestCompileConfigOrdersInjectedRulesAroundProfile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	profilePath := filepath.Join(dir, "proxy.json")
 	rulesPath := filepath.Join(dir, "rules.json")
 	profileContent := []byte(`{

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/limauriga-ux/crosslink/internal/daemonipc"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 	"github.com/sagernet/sing-box/common/srs"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
@@ -32,7 +33,7 @@ func newTestDomainSet(t *testing.T, domain string) []byte {
 
 func TestDomesticUpdateOfflineCacheAndRejectedReplacement(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "rulesets")
 	cfg := domesticRuleSetTestConfig(t, dir)
 	if _, err := ensureDomesticRuleSets(cfg); err != nil {
@@ -119,7 +120,7 @@ func TestDomesticUpdateOfflineCacheAndRejectedReplacement(t *testing.T) {
 
 func TestDomesticUpdateHotReloadsLiveRouter(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	cfg := adversarialCoreConfig(dir, "", "")
 	m := startAdversarialCore(t, cfg)
@@ -159,7 +160,7 @@ func TestDomesticUpdateHotReloadsLiveRouter(t *testing.T) {
 
 func TestReloadingAutoUpdatePreferenceKeepsCoreRunning(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	cfg := adversarialCoreConfig(dir, "", "")
 	m := startAdversarialCore(t, cfg)
@@ -181,7 +182,7 @@ func TestReloadingAutoUpdatePreferenceKeepsCoreRunning(t *testing.T) {
 // a corporate tunnel while the core is running. The bundled policy stays live.
 func TestDomesticUpdateRefusesMixedEnterpriseGroup(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	dir := filepath.Join(home, ".crosslink", "test")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -210,7 +211,7 @@ func TestDomesticUpdateRefusesMixedEnterpriseGroup(t *testing.T) {
 
 func TestDomesticUpdatesAreOptInAndManuallyRefreshable(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := domesticRuleSetTestConfig(t, filepath.Join(home, ".crosslink", "rulesets"))
 	if _, err := ensureDomesticRuleSets(cfg); err != nil {
 		t.Fatal(err)
@@ -262,7 +263,7 @@ func TestDomesticUpdatesAreOptInAndManuallyRefreshable(t *testing.T) {
 
 func TestDomesticUpdatesResumeWithoutFetchingFreshFiles(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := domesticRuleSetTestConfig(t, filepath.Join(home, ".crosslink", "rulesets"))
 	if _, err := ensureDomesticRuleSets(cfg); err != nil {
 		t.Fatal(err)

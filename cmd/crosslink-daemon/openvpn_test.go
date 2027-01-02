@@ -13,6 +13,7 @@ import (
 	vpnpkg "github.com/limauriga-ux/crosslink/internal/core"
 	"github.com/limauriga-ux/crosslink/internal/corplink"
 	"github.com/limauriga-ux/crosslink/internal/daemonipc"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestOpenVPNStatusDTOCopiesChallengeWithoutCredentials(t *testing.T) {
@@ -81,7 +82,7 @@ func TestMergeEnterpriseSplitDNSPolicyLaterExplicitPolicyWins(t *testing.T) {
 
 func TestOpenVPNRemoveProfileActionDeletesInactiveManagedFile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	cfg := config.DefaultConfig()
 	configFile := filepath.Join(home, ".crosslink", "config.json")
 	if err := cfg.BindConfigPath(configFile); err != nil {

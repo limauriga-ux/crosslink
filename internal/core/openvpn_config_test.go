@@ -28,6 +28,7 @@ import (
 	"github.com/limauriga-ux/crosslink/internal/corpendpoint"
 	"github.com/limauriga-ux/crosslink/internal/openvpnprofile"
 	"github.com/limauriga-ux/crosslink/internal/profile"
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -37,7 +38,7 @@ import (
 
 func TestCompileOpenVPNEndpointAndPriority(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	profilePath := filepath.Join(dir, "proxy.json")
 	rulesPath := filepath.Join(dir, "rules.json")
 	if err := os.WriteFile(profilePath, []byte(`{
@@ -141,7 +142,7 @@ func TestCompileOpenVPNEndpointAndPriority(t *testing.T) {
 
 func TestCompileDirectDNSRuleOverridesOpenVPNSuffix(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	rulesPath := filepath.Join(dir, "rules.json")
 	if err := profile.SaveRulePlanAtomic(rulesPath, profile.RulePlan{
 		Prepend: []string{"DOMAIN,i-oa.tenant.example,DIRECT"},
@@ -180,7 +181,7 @@ func TestCompileDirectDNSRuleOverridesOpenVPNSuffix(t *testing.T) {
 
 func TestCompileOpenVPNStaticDNSWithoutDomainsDoesNotCapturePublicDNS(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	cfg := appconfig.DefaultConfig()
 	cfg.Core.Profile = ""
 	cfg.Core.Rules = ""
@@ -218,7 +219,7 @@ func TestCompileOpenVPNStaticDNSWithoutDomainsDoesNotCapturePublicDNS(t *testing
 
 func TestOfflineOpenVPNRuleRoutesToBlockOutbound(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testutil.SetHome(t, dir)
 	rulesPath := filepath.Join(dir, "rules.json")
 	if err := profile.SaveRulePlanAtomic(rulesPath, profile.RulePlan{Prepend: []string{"DOMAIN-SUFFIX,corp.example,OPENVPN"}}); err != nil {
 		t.Fatal(err)

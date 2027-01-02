@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestRootAtomicRoundTripAndPermissions(t *testing.T) {
@@ -27,17 +29,11 @@ func TestRootAtomicRoundTripAndPermissions(t *testing.T) {
 		path string
 		perm os.FileMode
 	}{
-		{rootPath, 0o700},
-		{filepath.Dir(path), 0o700},
+		{rootPath, os.ModeDir | 0o700},
+		{filepath.Dir(path), os.ModeDir | 0o700},
 		{path, 0o600},
 	} {
-		info, err := os.Stat(item.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != item.perm {
-			t.Fatalf("%s permissions = %o, want %o", item.path, info.Mode().Perm(), item.perm)
-		}
+		testutil.CheckMode(t, item.path, item.perm)
 	}
 	if err := root.Remove(path); err != nil {
 		t.Fatal(err)
@@ -132,10 +128,7 @@ func TestRootEnsureRegularFileRejectsSymlinkAndTightensMode(t *testing.T) {
 	if err := root.EnsureRegularFile(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("secured log = %v, %v", info, err)
-	}
+	testutil.CheckMode(t, path, 0o600)
 
 	target := filepath.Join(rootPath, "target.log")
 	if err := os.WriteFile(target, []byte("untouched"), 0o600); err != nil {

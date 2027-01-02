@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/limauriga-ux/crosslink/internal/testutil"
 )
 
 func TestDefaultConfigUsesSecureUnifiedCore(t *testing.T) {
@@ -207,7 +209,7 @@ func TestConfigRejectsPlaintextDNSOnSave(t *testing.T) {
 
 func TestResolveDaemonRuntimePathsIgnoresAmbientHome(t *testing.T) {
 	ownerHome := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	dataDir := filepath.Join(ownerHome, ".crosslink")
 	configPath := filepath.Join(dataDir, "config.json")
 	paths, err := ResolveDaemonRuntimePaths(configPath, filepath.Join(dataDir, "crosslink.pid"))
@@ -243,7 +245,7 @@ func TestLoadDaemonConfigBindsManagedRootAndOwner(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(`{"direct_outbound":{"interface":"en7"}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	cfg, err := LoadDaemonConfig(configPath, os.Getuid(), os.Getgid(), false)
 	if err != nil {
 		t.Fatal(err)

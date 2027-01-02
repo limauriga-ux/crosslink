@@ -145,6 +145,34 @@ func (s *Service) LoadConfig(path string) ConfigDocument {
 	return ConfigDocument{OK: true, Path: path, Config: cfg}
 }
 
+// Prepare the on-disk configuration for the installer without rewriting an
+// existing file. Only the running service needs the live save transaction.
+func (s *Service) prepareInstallConfig(path string) CommandResult {
+	cfg, err := config.LoadConfig(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	if missing {
+		cfg = config.DefaultConfig()
+	} else if err != nil {
+		return CommandResult{Summary: "加载配置失败: " + err.Error()}
+	}
+	if res := s.ValidateConfig(cfg); !res.OK {
+		return CommandResult{Summary: strings.Join(res.Errors, "\n")}
+	}
+	if err := cfg.EnsureDataDir(); err != nil {
+		return CommandResult{Summary: err.Error()}
+	}
+	if missing {
+		data, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return CommandResult{Summary: err.Error()}
+		}
+		if err := profile.SaveAtomic(path, append(data, '\n')); err != nil {
+			return CommandResult{Summary: err.Error()}
+		}
+	}
+	return CommandResult{OK: true}
+}
+
 func (s *Service) EnsureUserConfig(path string) CommandResult {
 	path = s.configPathOr(path)
 	cfg, err := config.LoadConfig(path)

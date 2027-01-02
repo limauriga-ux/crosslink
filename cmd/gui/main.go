@@ -24,7 +24,7 @@ var daemonFS embed.FS
 var trayIcon []byte
 
 //go:embed trayicon_color.ico
-var trayIconWindows []byte
+var windowsIcon []byte
 
 func main() {
 	windowState := gui.LoadWindowState()
@@ -44,7 +44,7 @@ func main() {
 		AppVersion:     Version,
 	})
 
-	app := application.New(application.Options{
+	options := application.Options{
 		Name:        "CrossLink",
 		Description: "CorpLink VPN client with split routing",
 		Services: []application.Service{
@@ -59,7 +59,12 @@ func main() {
 			// last window — the menu-bar tray takes over from there.
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
-	})
+	}
+	if runtime.GOOS == "windows" {
+		// Also set the window icon for direct Go builds without a .syso.
+		options.Icon = windowsIcon
+	}
+	app := application.New(options)
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:           "CrossLink",
@@ -105,7 +110,7 @@ func main() {
 		// menu bar's light/dark state.
 		tray.SetTemplateIcon(trayIcon)
 	} else {
-		tray.SetIcon(trayIconWindows)
+		tray.SetIcon(windowsIcon)
 	}
 	tray.SetTooltip("CrossLink")
 

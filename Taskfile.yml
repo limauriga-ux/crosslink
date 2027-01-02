@@ -127,6 +127,11 @@ tasks:
       GOOS: linux
       GOARCH: '{{.ARCH | default ARCH}}'
 
+  windows:resources:
+    summary: Embed the CrossLink icon for Windows Explorer and the taskbar
+    cmds:
+      - '"{{.WAILS}}" generate syso -arch {{.ARCH | default ARCH}} -icon cmd/gui/trayicon_color.ico -manifest packaging/CrossLink.exe.manifest -out cmd/gui/rsrc_windows_{{.ARCH | default ARCH}}.syso'
+
   windows:build:
     summary: Build the GUI binary for Windows
     deps:
@@ -135,6 +140,9 @@ tasks:
           GOOS: windows
           ARCH: '{{.ARCH | default ARCH}}'
     cmds:
+      - task: windows:resources
+        vars:
+          ARCH: '{{.ARCH | default ARCH}}'
       - mkdir -p {{.BIN_DIR}}
       - go build -trimpath -tags "{{.SINGBOX_TAGS}}" -ldflags "{{.SINGBOX_LDFLAGS}} -H windowsgui -s -w -X main.Version={{.VERSION}}" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe ./cmd/gui
     env:

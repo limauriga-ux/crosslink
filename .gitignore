@@ -42,6 +42,7 @@ coverage.html
 cmd/gui/assets/
 cmd/gui/daemon/
 cmd/gui/daemon_sha.go
+cmd/gui/rsrc_windows_*.syso
 frontend/src/bindings/
 
 # Frontend dependencies and build output
